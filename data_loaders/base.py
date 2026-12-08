@@ -51,8 +51,12 @@ def load_mat_matrix(filepath: Path | str, key: str = "trandata") -> Tuple[np.nda
     else:
         y = np.where(y_raw == 1.0, 1, 0)
 
-    # Normalize numerical features into [0, 1] range as in reference code
-    scaler = MinMaxScaler()
-    X_norm = scaler.fit_transform(X)
+    # Normalize only numerical features (already in [0, 1]) into [0, 1] range;
+    # preserve integer-encoded nominal features (max > 1.0) as in reference code.
+    X_norm = X.copy()
+    num_mask = np.all(X <= 1.0, axis=0)
+    if np.any(num_mask):
+        scaler = MinMaxScaler()
+        X_norm[:, num_mask] = scaler.fit_transform(X[:, num_mask])
 
     return X_norm, y
