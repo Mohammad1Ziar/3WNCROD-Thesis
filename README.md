@@ -38,8 +38,9 @@ The main objective is to study and compare anomaly-detection performance for ben
 │   └── metrics.py
 ├── implementations/
 │   ├── 1_reproduction/
-│   │   ├── run_baseline.py
-│   │   └── generate_paper_tables.py
+│   │   ├── run_reproduction.py
+│   │   ├── wncrod.py
+│   │   └── paper_reference.py
 │   ├── 2_Running Time Optimised/
 │   │   ├── Run_optimised.py
 │   │   ├── wncrod_optimized.py
@@ -123,37 +124,65 @@ Typical metrics include:
 
 This is the active execution layer of the project. It contains the runnable experimental scripts and the core algorithm variants.
 
-Available folders:
+Implemented experiments:
 
 1. `implementations/1_reproduction`
-   - baseline reproduction runs and paper table generation
+   - Reimplements the paper's original global-lambda experiment. It evaluates
+     20 values (`0.1`–`2.0`, step `0.1`) for each of the 30 subsets, selects
+     the best lambda independently for AP and ROC-AUC, and saves comparison
+     tables, lambda curves, and sensitivity plots.
 
 2. `implementations/2_Running Time Optimised`
-   - faster version of 3WNCROD with runtime-focused benchmark pipeline
+   - A computationally optimized implementation of the same scoring method
+     and global-lambda sweep, retaining the benchmark workflow and outputs.
 
 3. `implementations/3_FeatureWise`
-   - one lambda per feature, searched with greedy coordinate ascent
-   - `Run_custom_lambda.py` runs a user-supplied lambda vector for one subset
+   - Replaces the shared lambda with a separate `lambda_j` for each active,
+     non-constant numerical feature. Greedy coordinate ascent tests the
+     `0.1`–`3.0` grid (step `0.1`), starts from all ones, and holds other
+     coordinates fixed. AP and ROC-AUC are optimized separately, with early
+     stopping at a perfect score. `Run_custom_lambda.py` also evaluates a
+     user-supplied vector.
 
 4. `implementations/4_FeatureWise2`
-   - multi-pass feature-wise coordinate search (up to five passes)
+   - Repeats coordinate-ascent passes, initializing each pass from the best
+     vector found in the previous one. It stops at a perfect score, stagnation,
+     or the configured pass limit, and saves pass-specific results.
 
 5. `implementations/5_FeatureWise3`
-   - multi-pass feature-wise search with convergence and perfect-score stopping
+   - A stricter multi-pass search variant with convergence checks across
+     passes, perfect-score stopping, and cumulative runtime reporting.
 
 6. `implementations/6_Metaheuristics`
-   - unified metaheuristic lambda-search benchmark harness (`lambda_search.py`, `Run_metaheuristic_benchmark.py`) comparing 14 search adapters (`GreedyCD`, `RandomSearch`, `NelderMead`, `CMA-ES`, `DE`, `PSO`, `GA`, `BRKGA`, `AntColony`, `SimulatedAnnealing`, `OptunaTPE`, `CMA-ES (no tol)`, `HybridDE_CD`, `HybridCMAES_CD`) under a shared evaluation budget
+   - A shared benchmark harness for local, population-based, and
+     metaheuristic lambda searches, including coordinate descent, random
+     search, Nelder-Mead, CMA-ES, DE, PSO, GA, BRKGA, ant-colony search,
+     simulated annealing, and Optuna TPE. It also compares CMA-ES without its
+     convergence tolerance and hybrids that pair DE or CMA-ES with coordinate
+     polishing. Methods use a common evaluation budget and the same
+     `0.1`-step lambda grid by default; raw and grid-projected results,
+     evaluation counts, and runtimes are recorded.
+     The saved benchmark is currently a single-subset smoke test, not a full
+     comparison across all datasets.
 
 7. `implementations/6_Optimization1`
-   - Bayesian optimization of the feature-wise lambda vector using Optuna's TPE sampler (`Run_optuna.py`, `wncrod_optuna.py`)
-   - joint search over active numerical feature lambdas in `[0.1, 3.0]` (step `0.1`, seed `42`), warm-started from all ones, with early stopping at a perfect score (`1.0`); default `400` trials per metric (`AP` and `ROC-AUC`), with saved runs for `100`, `200`, and `400` trials
+   - Jointly searches active feature lambdas with Optuna's TPE sampler, so
+     candidate vectors can account for interactions between features. The
+     search uses `[0.1, 3.0]` at step `0.1`, starts with the all-ones vector,
+     and can stop when the target metric reaches `1.0`. Saved result groups
+     cover 100, 200, and 400 trials for AP and ROC-AUC.
 
 8. `implementations/7_Optimization2`
-   - CMA-ES (Covariance Matrix Adaptation Evolution Strategy via `pycma`) optimization of the feature-wise lambda vector (`Run_cmaes.py`, `wncrod_cmaes.py`)
-   - learns the full covariance matrix over active numerical features, initialized at all ones (`sigma0 = 0.3`, bounds `[0.1, 3.0]`, discretization step `0.1`, seed `42`), with early stopping when `AP` or `ROC-AUC` reaches `1.0`; default `400` max function evaluations per metric, with saved runs for `100`, `200`, and `400` evaluations
+   - Uses CMA-ES (`pycma`) to jointly optimize the active feature lambdas.
+     It starts from all ones (`sigma0 = 0.3`), searches `[0.1, 3.0]` on the
+     `0.1` grid, and supports early stopping at a perfect score. Saved runs
+     cover budgets of 100, 200, and 400 function evaluations per metric.
 
 9. `implementations/8_Optimization3`
-   - placeholder directory for the next optimization variant (currently empty)
+   - A two-stage hybrid (memetic) search: DE or CMA-ES explores the continuous
+     `[0.1, 3.0]` space, then the best candidate is snapped to the `0.1` grid
+     and refined with greedy coordinate ascent. The default configuration is
+     300 global evaluations and up to two polishing passes per metric.
 
 ### result/
 
@@ -161,9 +190,22 @@ Contains generated outputs from the experiments, including:
 
 - comparison tables (`Table1_Performance_Comparison*.csv` and `Table2_RunningTime_Comparison*.csv`)
 - time measurements
-- charts/plots (under `1_reproduction/charts/` and `2_Running Time Optimised/charts/`)
+- charts/plots (under `1_reproduction/Charts/` and `2_Running Time Optimised/charts/`)
 - budget-grouped subdirectories under `6_Optimization1/` (`trials_100/`, `trials_200/`, `trials_400/`) and `7_Optimization2/` (`MaxFevals100/`, `MaxFevals200/`, `MaxFevals400/`)
 - a single-subset AP smoke test on `H2` (budget `120`, seed `1`) under `6_Metaheuristics/`
+
+### Current reproduction runtime
+
+The latest recorded reproduction run is summarized in
+`result/1_reproduction/Table2_RunningTime_Comparison.csv`. It sweeps 20 lambda
+values for each of the 30 subsets. The recorded per-subset search times sum to
+**9,242 seconds (about 2 hours 34 minutes)**, averaging **308 seconds per
+subset**. The range is about **0.77 seconds (L2)** to **3,300.52 seconds
+(MU1)**. These are aggregate search-loop times from the recorded run, not a
+hardware-independent performance guarantee; loading, output generation, and
+chart creation are outside that measurement. The paper's reported times in
+the same CSV average about 20 seconds per subset, but the implementations and
+execution environments differ, so this is not a controlled speed comparison.
 
 ## Benchmark results: AP and ROC-AUC
 
@@ -222,21 +264,77 @@ currently has only a single-subset AP smoke test on `H2` (budget `120`, seed `1`
 in `result/6_Metaheuristics/`. Because neither has a full 30-subset benchmark
 pass CSV, they are not represented as columns in the table above.
 
+### Average performance across all 30 subsets
+
+The following summary keeps the per-subset results above and adds their
+dataset-wide means. FeatureWise2 and FeatureWise3 use their latest recorded
+passes (Pass 5 and Pass 4); the optimization rows show each recorded
+evaluation/trial budget. The hybrid result is included from its separate
+30-subset run.
+
+| Implementation / run | Mean AP | Mean ROC-AUC | Subsets |
+|---|---:|---:|---:|
+| Paper reference | 0.756 | 0.948 | 30 |
+| Reproduction (global lambda) | 0.756 | 0.948 | 30 |
+| Runtime-optimized (global lambda) | 0.756 | 0.948 | 30 |
+| FeatureWise (one pass) | 0.819 | 0.966 | 30 |
+| FeatureWise2 (Pass 5) | 0.833 | 0.972 | 30 |
+| FeatureWise3 (Pass 4) | 0.826 | 0.971 | 30 |
+| Optuna TPE (100 trials) | 0.814 | 0.964 | 30 |
+| Optuna TPE (200 trials) | 0.818 | 0.966 | 30 |
+| Optuna TPE (400 trials) | 0.824 | 0.967 | 30 |
+| CMA-ES (100 evaluations) | 0.791 | 0.962 | 30 |
+| CMA-ES (200 evaluations) | 0.801 | 0.965 | 30 |
+| CMA-ES (400 evaluations) | 0.810 | 0.968 | 30 |
+| Hybrid DE + coordinate polish | 0.840 | 0.970 | 30 |
+
+### Average search and best-lambda execution times
+
+Times are mean seconds per subset, not totals across the 30 datasets. “Best
+AP/ROC run” is the time for one 3WNCROD execution using the lambda vector
+selected for that metric. Search time is the recorded end-to-end search
+duration. The timing CSVs for FeatureWise2 Pass 5 and FeatureWise3 Pass 4 do
+not contain timings for the three Musk subsets, so those means use 27 subsets;
+the remaining rows use all 30. These measurements depend on the execution
+environment and are not directly comparable to the paper's reported times.
+
+| Implementation / run | Mean search time (s/subset) | One run with best AP lambda (s) | One run with best ROC-AUC lambda (s) | Timed subsets |
+|---|---:|---:|---:|---:|
+| Reproduction (global lambda) | 308.0676 | 11.5827 | 11.5931 | 30/30 |
+| Runtime-optimized (global lambda) | 5.5917 | 0.2904 | 0.2974 | 30/30 |
+| FeatureWise (one pass) | 91.9525 | 0.2880 | 0.2993 | 30/30 |
+| FeatureWise2 (Pass 5) | 225.1869 | 0.2730 | 0.2660 | 27/30 |
+| FeatureWise3 (Pass 4) | 258.7987 | 0.2860 | 0.2910 | 27/30 |
+| Optuna TPE (100 trials) | 60.4855 | 0.3260 | 0.3272 | 30/30 |
+| Optuna TPE (200 trials) | 96.7902 | 0.2541 | 0.2610 | 30/30 |
+| Optuna TPE (400 trials) | 205.0098 | 0.2928 | 0.2781 | 30/30 |
+| CMA-ES (100 evaluations) | 47.0043 | 0.2554 | 0.2542 | 30/30 |
+| CMA-ES (200 evaluations) | 92.9283 | 0.2525 | 0.2504 | 30/30 |
+| CMA-ES (400 evaluations) | 301.8301 | 0.4096 | 0.4081 | 30/30 |
+| Hybrid DE + coordinate polish | 300.9546 | 0.2633 | 0.2643 | 30/30 |
+
+The metaheuristic comparison harness is omitted from these all-subset averages:
+its saved result is only an H2 smoke test, not a 30-subset benchmark. The
+performance means above are computed from the 30-subset result tables; where
+the original README table rounds to three decimals, this summary uses the same
+precision for consistency.
+
 ---
 
 ## How to run the experiments
 
-The project is designed for a Python environment with NumPy, SciPy, pandas, scikit-learn, and Matplotlib installed (plus `optuna` for `6_Optimization1`, `cma` for `7_Optimization2`, and `pymoo` for `6_Metaheuristics`).
+The project is designed for a Python environment with NumPy, SciPy, pandas, scikit-learn, and Matplotlib installed (plus `optuna` for `6_Optimization1`, `cma` for `7_Optimization2`, and `pymoo` for `6_Metaheuristics` and `8_Optimization3`).
 
 ### Windows (recommended)
 
 ```powershell
-py -3 -m pip install numpy pandas scipy scikit-learn matplotlib optuna cma
-py -3 "implementations/1_reproduction/run_baseline.py"
+py -3 -m pip install numpy pandas scipy scikit-learn matplotlib optuna cma pymoo
+py -3 "implementations/1_reproduction/run_reproduction.py"
 py -3 "implementations/2_Running Time Optimised/Run_optimised.py"
 py -3 "implementations/3_FeatureWise/Run_featurewise.py"
 py -3 "implementations/6_Optimization1/Run_optuna.py" ALL --trials 400 --seed 42
 py -3 "implementations/7_Optimization2/Run_cmaes.py" ALL --maxfevals 400 --seed 42
+py -3 "implementations/8_Optimization3/Run_hybrid.py" ALL
 ```
 
 ### Using the project root entry point
