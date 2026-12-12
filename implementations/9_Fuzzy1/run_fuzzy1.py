@@ -13,7 +13,7 @@ and writes every artefact to ``result/9_Fuzzy1`` by default.
 
 Typical manual usage (PowerShell, from the repository root)
 -----------------------------------------------------------
-    # one dataset family, default kernel a=1, b=2, full lambda grid
+    # one dataset family, default kernel gamma = 0.5, full lambda grid
     .\\.venv\\Scripts\\python.exe implementations\\9_Fuzzy1\\run_fuzzy1.py --datasets MA
 
     # several families at once
@@ -22,11 +22,11 @@ Typical manual usage (PowerShell, from the repository root)
     # explicit subsets and a coarse lambda grid
     .\\.venv\\Scripts\\python.exe implementations\\9_Fuzzy1\\run_fuzzy1.py --datasets A1 MA2 TH3 --lambdas 0.5:0.5:2.0
 
-    # kernel sensitivity sweep (cross product of a-grid and b-grid)
-    .\\.venv\\Scripts\\python.exe implementations\\9_Fuzzy1\\run_fuzzy1.py --datasets A --a-grid 0.5 1.0 --b-grid 1.0 2.0
+    # kernel sensitivity sweep (cross product of the gamma values)
+    .\\.venv\\Scripts\\python.exe implementations\\9_Fuzzy1\\run_fuzzy1.py --datasets A --gamma-grid 0.25 0.5 0.75
 
-    # crisp limit (a = b = 1) and equality check against the crisp baseline
-    .\\.venv\\Scripts\\python.exe implementations\\9_Fuzzy1\\run_fuzzy1.py --datasets A --a 1 --b 1 --verify-crisp
+    # crisp limit (gamma = 0) and equality check against the crisp baseline
+    .\\.venv\\Scripts\\python.exe implementations\\9_Fuzzy1\\run_fuzzy1.py --datasets A --gamma 0 --verify-crisp
 
     # show the dataset -> subset mapping without running anything
     .\\.venv\\Scripts\\python.exe implementations\\9_Fuzzy1\\run_fuzzy1.py --list-datasets
@@ -34,8 +34,9 @@ Typical manual usage (PowerShell, from the repository root)
 Outputs (in ``result/9_Fuzzy1``)
 --------------------------------
 * ``Table1_Performance_Comparison.csv``  -- best AP / ROC per subset vs. paper
+                                             and vs. the crisp reproduction
 * ``Table2_RunningTime_Comparison.csv``  -- running times per subset
-* ``fuzzy1_curves.csv``                  -- every (subset, a, b, lambda) run
+* ``fuzzy1_curves.csv``                  -- every (subset, gamma, lambda) run
 * ``fuzzy1_config.json``                 -- configuration of the run
 * ``Scores/``                            -- optional raw scores (--save-scores)
 
@@ -53,7 +54,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Sequence, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -91,6 +92,9 @@ FAMILY_BY_CODE: Dict[str, str] = {
 CODE_BY_FAMILY: Dict[str, str] = {v: k for k, v in FAMILY_BY_CODE.items()}
 
 DEFAULT_LAMBDAS: List[float] = [round(0.1 * i, 1) for i in range(1, 21)]
+
+#: default symmetric kernel width -- the value validated by the diagnostic probe
+DEFAULT_GAMMA = 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -206,39 +210,58 @@ class RunConfig:
     datasets: List[str]
     subsets: List[str]
     lambdas: List[float]
-    a_values: List[float]
-    b_values: List[float]
+    gamma_values: List[float]
+    legacy_a: float | None
+    legacy_b: float | None
     out_dir: str
     block_size: int | None
     dtype: str
     save_scores: bool
     verify_crisp: bool
+    compare_crisp: bool
     jobs: int
     started_at: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
 
+    @property
+    def kernel_label(self) -> str:
+        if self.legacy_a is not None:
+            return f"legacy a={self.legacy_a}, b={self.legacy_b}"
+        if len(self.gamma_values) == 1:
+            return f"gamma={self.gamma_values[0]}"
+        return "gamma=" + "/".join(str(g) for g in self.gamma_values)
+
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        payload["kernel"] = self.kernel_label
+        return payload
 
 
 # ---------------------------------------------------------------------------
 #  one subset
 # ---------------------------------------------------------------------------
+def _run_subset_worker(subset_name: str, config: RunConfig):
+    """Process-pool entry point: loads its own data and returns picklable rows."""
+    paper_ref = _load_paper_reference()
+    crisp_fn = _load_crisp_baseline() if (config.verify_crisp or config.compare_crisp) else None
+    return run_subset(subset_name, config, paper_ref, crisp_fn)
+
+
 def run_subset(
     subset_name: str,
     config: RunConfig,
     paper_ref: Dict[str, Dict[str, float]],
     crisp_fn=None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
-    """Runs every (a, b, lambda) combination for one subset.
+    """Runs every (gamma, lambda) combination for one subset.
 
     Returns
     -------
     curve_rows : list of dict
-        One row per (a, b, lambda) with ROC AUC, AP and running time.
+        One row per (gamma, lambda) with ROC AUC, AP and running time.
     best_rows : list of dict
         Best AP / best ROC configuration of the subset (Table 1).
     extra : dict
-        Per-subset diagnostics (paper reference, crisp verification, ...).
+        Per-subset diagnostics (paper reference, crisp comparison, ...).
     """
     X, y, X_tem = load_subset(subset_name)
 
@@ -247,64 +270,88 @@ def run_subset(
     score_store: Dict[str, np.ndarray] = {}
 
     all_runs: List[Dict[str, Any]] = []
-    for a in config.a_values:
-        for b in config.b_values:
-            if b < a:
-                continue
-            for lam in config.lambdas:
-                t0 = time.perf_counter()
-                scores = fuzzy_wncrod(
-                    X,
-                    X_tem,
-                    lam,
-                    a=a,
-                    b=b,
-                    block_size=config.block_size,
-                    dtype=np.float32 if config.dtype == "float32" else np.float64,
-                )
-                elapsed = time.perf_counter() - t0
+    for gamma in config.gamma_values:
+        for lam in config.lambdas:
+            t0 = time.perf_counter()
+            scores = fuzzy_wncrod(
+                X,
+                X_tem,
+                lam,
+                gamma=gamma,
+                a=config.legacy_a,
+                b=config.legacy_b,
+                block_size=config.block_size,
+                dtype=np.float32 if config.dtype == "float32" else np.float64,
+            )
+            elapsed = time.perf_counter() - t0
 
-                metrics = evaluate_predictions(y, scores, X_tem=X_tem, elapsed_time=elapsed)
-                run = {
-                    "Subset": subset_name,
-                    "A": a,
-                    "B": b,
-                    "Lambda": lam,
-                    "ROC_AUC": metrics["auroc"],
-                    "AP": metrics["ap"],
-                    "Time_Sec": metrics["time_sec"],
-                }
-                all_runs.append(run)
-                curve_rows.append(run)
-                score_store[f"a{a}_b{b}_lam{lam}"] = scores
+            metrics = evaluate_predictions(y, scores, X_tem=X_tem, elapsed_time=elapsed)
+            run = {
+                "Subset": subset_name,
+                "Kernel": config.kernel_label if len(config.gamma_values) > 1 else f"gamma={gamma}",
+                "Gamma": gamma,
+                "Lambda": lam,
+                "ROC_AUC": metrics["auroc"],
+                "AP": metrics["ap"],
+                "Time_Sec": metrics["time_sec"],
+            }
+            all_runs.append(run)
+            curve_rows.append(run)
+            if config.save_scores:
+                score_store[f"gamma{gamma}_lam{lam}"] = scores
 
     if not all_runs:
-        raise SystemExit(f"[{subset_name}] no valid (a, b) combination (need b >= a).")
+        raise SystemExit(f"[{subset_name}] no valid (gamma, lambda) combination.")
 
     best_ap = max(all_runs, key=lambda r: r["AP"])
     best_roc = max(all_runs, key=lambda r: r["ROC_AUC"])
     paper = paper_ref.get(subset_name, {})
 
+    # -- optional crisp-baseline comparison over the same lambda grid --------
+    crisp_best_ap = np.nan
+    crisp_best_roc = np.nan
+    crisp_total_time = np.nan
+    if config.compare_crisp:
+        if crisp_fn is None:
+            crisp_best_ap = np.nan
+            crisp_best_roc = np.nan
+        else:
+            crisp_runs = []
+            for lam in config.lambdas:
+                t0 = time.perf_counter()
+                crisp_scores = crisp_fn(X, X_tem, lam)
+                elapsed = time.perf_counter() - t0
+                metrics = evaluate_predictions(y, crisp_scores, X_tem=X_tem, elapsed_time=elapsed)
+                crisp_runs.append((metrics["ap"], metrics["auroc"], elapsed))
+            crisp_best_ap = max(r[0] for r in crisp_runs)
+            crisp_best_roc = max(r[1] for r in crisp_runs)
+            crisp_total_time = sum(r[2] for r in crisp_runs)
+
     best_rows.append(
         {
             "Subset": subset_name,
             "Family": CODE_BY_FAMILY.get(SUBSET_REGISTRY[subset_name].get("family", ""), ""),
-            "Best_AP_A": best_ap["A"],
-            "Best_AP_B": best_ap["B"],
+            "Best_AP_gamma": best_ap["Gamma"],
             "Best_Lambda_AP": best_ap["Lambda"],
             "Best_AP_Ours": best_ap["AP"],
             "Best_AP_Paper": paper.get("ap", np.nan),
-            "Best_ROC_A": best_roc["A"],
-            "Best_ROC_B": best_roc["B"],
+            "Best_AP_Crisp": crisp_best_ap,
+            "Delta_AP_vs_Paper": best_ap["AP"] - paper.get("ap", np.nan),
+            "Delta_AP_vs_Crisp": best_ap["AP"] - crisp_best_ap,
+            "Best_ROC_gamma": best_roc["Gamma"],
             "Best_Lambda_ROC": best_roc["Lambda"],
             "Best_ROC_Ours": best_roc["ROC_AUC"],
             "Best_ROC_Paper": paper.get("roc", np.nan),
+            "Best_ROC_Crisp": crisp_best_roc,
+            "Delta_ROC_vs_Paper": best_roc["ROC_AUC"] - paper.get("roc", np.nan),
+            "Delta_ROC_vs_Crisp": best_roc["ROC_AUC"] - crisp_best_roc,
         }
     )
 
     extra: Dict[str, Any] = {
         "paper": paper,
         "total_search_time_sec": round(sum(r["Time_Sec"] for r in all_runs), 4),
+        "crisp_total_time_sec": crisp_total_time,
         "scores": score_store,
     }
 
@@ -317,7 +364,7 @@ def run_subset(
             all_equal = True
             for lam in config.lambdas:
                 fuzzy_scores = fuzzy_wncrod(
-                    X, X_tem, lam, a=1.0, b=1.0, block_size=config.block_size
+                    X, X_tem, lam, gamma=0.0, block_size=config.block_size
                 )
                 crisp_scores = crisp_fn(X, X_tem, lam)
                 diff = float(np.max(np.abs(fuzzy_scores - crisp_scores))) if len(crisp_scores) else 0.0
@@ -356,32 +403,71 @@ def build_parser() -> argparse.ArgumentParser:
         default="0.1:0.1:2.0",
         help="Lambda grid as 'start:step:stop' or a comma separated list.",
     )
-    parser.add_argument("--a", type=float, default=1.0, help="Kernel lower break point a (single value).")
-    parser.add_argument("--b", type=float, default=2.0, help="Kernel upper break point b (single value).")
     parser.add_argument(
-        "--a-grid", nargs="+", type=float, default=None, metavar="A",
-        help="Several values of a; combined with --b-grid as a cross product.",
+        "--gamma",
+        type=float,
+        default=DEFAULT_GAMMA,
+        help=(
+            "Symmetric kernel width: membership 1 up to (1-gamma)*eps, decaying to 0 "
+            "at (1+gamma)*eps. gamma=0 is the exact crisp limit."
+        ),
     )
     parser.add_argument(
-        "--b-grid", nargs="+", type=float, default=None, metavar="B",
-        help="Several values of b; combined with --a-grid as a cross product.",
+        "--gamma-grid",
+        nargs="+",
+        type=float,
+        default=None,
+        metavar="GAMMA",
+        help="Several values of gamma; used as a sweep (overrides --gamma).",
+    )
+    parser.add_argument(
+        "--a",
+        type=float,
+        default=None,
+        help=(
+            "LEGACY asymmetric kernel lower break point (units of eps). Overrides gamma "
+            "and reproduces the inflated neighbourhood of the first implementation."
+        ),
+    )
+    parser.add_argument(
+        "--b",
+        type=float,
+        default=None,
+        help="LEGACY asymmetric kernel upper break point (units of eps); requires --a.",
     )
     parser.add_argument(
         "--out-dir",
         default=str(DEFAULT_RESULT_DIR),
         help="Directory for all output files.",
     )
-    parser.add_argument("--block-size", type=int, default=None, help="Rows of X per block (memory/throughput trade-off).")
+    parser.add_argument(
+        "--block-size", type=int, default=None,
+        help="Rows of X per block (memory/throughput trade-off).",
+    )
     parser.add_argument(
         "--dtype", choices=["float32", "float64"], default="float32",
-        help="Precision of the Eq. (3) cardinalities.",
+        help="Precision of the pair pass and of the Eq. (3) cardinalities.",
     )
-    parser.add_argument("--save-scores", action="store_true", help="Store the raw MNOF scores under <out-dir>/Scores.")
+    parser.add_argument(
+        "--save-scores", action="store_true",
+        help="Store the raw MNOF scores under <out-dir>/Scores.",
+    )
     parser.add_argument(
         "--verify-crisp", action="store_true",
-        help="Also run the crisp baseline at a=b=1 and check bit-wise equality.",
+        help="Also run the crisp baseline at gamma=0 and check bit-wise equality.",
     )
-    parser.add_argument("--jobs", type=int, default=1, help="Number of parallel worker processes (subsets are independent).")
+    parser.add_argument(
+        "--compare-crisp", action="store_true", default=True,
+        help="Run the crisp baseline on the same lambda grid and report it in Table 1.",
+    )
+    parser.add_argument(
+        "--no-compare-crisp", dest="compare_crisp", action="store_false",
+        help="Skip the crisp baseline comparison (halves the wall clock).",
+    )
+    parser.add_argument(
+        "--jobs", type=int, default=1,
+        help="Number of parallel worker processes (subsets are independent).",
+    )
     parser.add_argument(
         "--list-datasets", action="store_true",
         help="Print the family -> subset mapping and exit without running.",
@@ -407,13 +493,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         _print_dataset_map()
         return 0
 
+    if (args.a is None) != (args.b is None):
+        parser.error("--a and --b must be given together (legacy asymmetric kernel).")
+
     subsets = resolve_subsets(args.datasets)
     lambdas = parse_lambdas(args.lambdas)
-    a_values = parse_grid(args.a_grid if args.a_grid is not None else [args.a], "--a-grid")
-    b_values = parse_grid(args.b_grid if args.b_grid is not None else [args.b], "--b-grid")
-
-    if any(b < a for a in a_values for b in b_values):
-        parser.error("Invalid kernel grid: every b must be >= the corresponding a.")
+    gamma_values = parse_grid(args.gamma_grid if args.gamma_grid is not None else [args.gamma], "--gamma-grid")
+    if any(g < 0.0 or g >= 1.0 for g in gamma_values):
+        parser.error("Invalid gamma grid: every gamma must satisfy 0 <= gamma < 1.")
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -422,28 +509,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         datasets=list(args.datasets),
         subsets=subsets,
         lambdas=lambdas,
-        a_values=a_values,
-        b_values=b_values,
+        gamma_values=gamma_values,
+        legacy_a=args.a,
+        legacy_b=args.b,
         out_dir=str(out_dir),
         block_size=args.block_size,
         dtype=args.dtype,
         save_scores=bool(args.save_scores),
         verify_crisp=bool(args.verify_crisp),
+        compare_crisp=bool(args.compare_crisp),
         jobs=max(1, int(args.jobs)),
     )
 
     paper_ref = _load_paper_reference()
-    crisp_fn = _load_crisp_baseline() if config.verify_crisp else None
+    crisp_fn = _load_crisp_baseline() if (config.verify_crisp or config.compare_crisp) else None
 
     print("=" * 78)
     print("Fuzzy 3WNCROD -- Idea A (fuzzy neighborhood relation RM_tem)")
     print("=" * 78)
     print(f"subsets      : {', '.join(subsets)}")
     print(f"lambdas      : {len(lambdas)} value(s) -> {lambdas if len(lambdas) <= 8 else lambdas[:4] + ['...'] + lambdas[-2:]}")
-    print(f"kernel a     : {a_values}")
-    print(f"kernel b     : {b_values}")
+    print(f"kernel       : {config.kernel_label}")
     print(f"dtype        : {config.dtype}")
-    print(f"output dir   : {out_dir}")
+    print(f"out dir      : {out_dir}")
     print("=" * 78)
 
     curve_rows: List[Dict[str, Any]] = []
@@ -454,17 +542,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         score_dir.mkdir(parents=True, exist_ok=True)
 
     wall_start = time.perf_counter()
-    for idx, subset_name in enumerate(subsets, start=1):
-        print(f"[{idx}/{len(subsets)}] {subset_name} ...", flush=True)
-        subset_curves, subset_best, extra = run_subset(subset_name, config, paper_ref, crisp_fn)
+
+    def _collect(subset_name: str, subset_curves, subset_best, extra) -> None:
         curve_rows.extend(subset_curves)
         best_rows.extend(subset_best)
 
         paper = extra.get("paper", {})
+        fuzzy_time = extra.get("total_search_time_sec", np.nan)
+        crisp_time = extra.get("crisp_total_time_sec", np.nan)
+        ratio = fuzzy_time / crisp_time if isinstance(crisp_time, float) and crisp_time > 0 else np.nan
         time_rows.append(
             {
                 "Subset": subset_name,
-                "Total_Search_Time_Sec": extra.get("total_search_time_sec", np.nan),
+                "Total_Search_Time_Sec": fuzzy_time,
+                "Crisp_Total_Time_Sec": crisp_time,
+                "Time_Ratio_vs_Crisp": ratio,
                 "Runs": len(subset_curves),
                 "Paper_Time_Table8_Sec": paper.get("time_sec", np.nan),
                 "Crisp_Check": extra.get("crisp_check", {}).get("status", "not-run"),
@@ -477,13 +569,35 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         best = subset_best[0]
         print(
-            f"    best AP  {best['Best_AP_Ours']:.4f} (a={best['Best_AP_A']}, b={best['Best_AP_B']}, "
+            f"    best AP  {best['Best_AP_Ours']:.4f} (gamma={best['Best_AP_gamma']}, "
             f"lambda={best['Best_Lambda_AP']}) | best ROC {best['Best_ROC_Ours']:.4f} "
-            f"(a={best['Best_ROC_A']}, b={best['Best_ROC_B']}, lambda={best['Best_Lambda_ROC']}) | "
-            f"{extra.get('total_search_time_sec', 0.0):.2f}s"
+            f"(gamma={best['Best_ROC_gamma']}, lambda={best['Best_Lambda_ROC']}) | "
+            f"paper AP {best['Best_AP_Paper']:.4f} | crisp AP {best['Best_AP_Crisp']:.4f} | "
+            f"{fuzzy_time:.2f}s"
         )
         if "crisp_check" in extra:
             print(f"    crisp check: {extra['crisp_check']}")
+
+    if config.jobs > 1 and len(subsets) > 1:
+        # subsets are independent -> process pool (Windows spawn safe: module level worker)
+        from concurrent.futures import ProcessPoolExecutor
+
+        print(f"running with {config.jobs} worker processes")
+        with ProcessPoolExecutor(max_workers=config.jobs) as pool:
+            futures = {
+                name: pool.submit(_run_subset_worker, name, config) for name in subsets
+            }
+            for idx, subset_name in enumerate(subsets, start=1):
+                print(f"[{idx}/{len(subsets)}] {subset_name} ...", flush=True)
+                subset_curves, subset_best, extra = futures[subset_name].result()
+                _collect(subset_name, subset_curves, subset_best, extra)
+    else:
+        for idx, subset_name in enumerate(subsets, start=1):
+            print(f"[{idx}/{len(subsets)}] {subset_name} ...", flush=True)
+            subset_curves, subset_best, extra = run_subset(
+                subset_name, config, paper_ref, crisp_fn
+            )
+            _collect(subset_name, subset_curves, subset_best, extra)
 
     wall = time.perf_counter() - wall_start
 
@@ -509,8 +623,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             "wall_clock_sec": round(wall, 3),
             "finished_at": datetime.now().isoformat(timespec="seconds"),
             "note": (
-                "Idea A only: the neighborhood relation is fuzzified; the NOM thresholds "
-                "d1/d2/d3 remain hard comparisons (Idea B is not implemented)."
+                "Idea A only: the neighborhood relation is fuzzified with the symmetric "
+                "kernel K_gamma; the NOM thresholds d1/d2/d3 remain hard comparisons "
+                "(Idea B is not implemented). The legacy asymmetric kernel (--a/--b) "
+                "inflates the neighborhood and is kept only for reproducibility."
             ),
         }
     )

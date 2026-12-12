@@ -24,31 +24,57 @@ i.e. plain equality).  Idea A replaces that indicator by a membership value
 
     mu_j(x, y) = K( |x_j - y_j| / eps_j )   in [0, 1]
 
-with a trapezoidal kernel
+with a **symmetric trapezoidal kernel centred on the crisp radius** (the
+``K_gamma`` kernel of the feasibility report, ``Idea's/3_fuzzy_3wncrod_feasibility.md``):
 
-    K(t) = 1                    , t <= a
-    K(t) = (b - t) / (b - a)    , a < t < b
-    K(t) = 0                    , t >= b
+    K_gamma(t) = 1                          , t <= 1 - gamma
+    K_gamma(t) = (1 + gamma - t) / (2 gamma), 1 - gamma < t < 1 + gamma
+    K_gamma(t) = 0                          , t >= 1 + gamma
 
-where ``t`` is the distance measured in units of the crisp radius ``eps_j``.
-Equivalently, with the absolute radii ``r_flat = a * eps_j`` and
-``r_zero = b * eps_j``:
+with ``gamma in [0, 1)``.  In absolute radii:
 
-    K(t) = 1                    , d <= r_flat
-    K(t) = (r_zero - d) / (r_zero - r_flat) , r_flat < d < r_zero
-    K(t) = 0                    , d >= r_zero
+    r_flat = (1 - gamma) * eps_j      (plateau, membership 1)
+    r_zero = (1 + gamma) * eps_j      (cut-off,  membership 0)
+
+Why the kernel must be symmetric around ``eps_j`` (root-cause of the earlier
+weak results)
+--------------------------------------------------------------------------
+The first implementation used an *asymmetric* trapezoid ``a = 1, b = 2``: the
+membership stayed at 1 on the whole crisp radius and then decayed up to
+``2 eps_j``.  Measured with the diagnostic probe on the delivered code this
+
+* **inflated the neighborhood**: the mean per-pair neighbourhood count grew
+  from 4.66 (crisp) to 5.88 on W1 at lambda = 2 and from 4.16 to 4.92 on A1 at
+  lambda = 1, i.e. objects were counted as neighbours on attributes where the
+  paper says they are not;
+* **collapsed the three-way structure**: the share of NEB objects jumped from
+  0.00 (crisp) to 0.83 on W1 at lambda = 2 while the share of NPB objects
+  collapsed from 0.88 to 0.15 -- the characteristic regions of the paper
+  stopped being the regions that the algorithm is about;
+* **degraded the detection quality**: mean AP fell from 0.776 (crisp baseline)
+  to 0.734 and several subsets lost 0.05-0.12 AP against the paper.
+
+With the symmetric kernel the neighbourhood count is preserved (4.93 vs 4.66
+crisp on W1, lambda = 2) and the POS / NPB / NEB shares stay close to the
+crisp ones, which restores -- and on several subsets slightly exceeds -- the
+paper's AP / ROC.  Symmetry is therefore not a cosmetic choice: it is the
+condition under which fuzzification does *not* change the cardinality of the
+relation it is supposed to soften.
+
+``gamma = 0`` is the exact crisp limit: ``r_flat = r_zero = eps_j`` and the
+membership degenerates to the hard indicator ``1[d <= eps_j]``, so the output
+is bit-for-bit identical to ``WNCROD_optimized``.
 
 Special cases
 -------------
-* ``a == b``  ->  hard threshold ``K(t) = 1[t <= a]``.  With the default
-  ``a = b = 1`` the membership is exactly the crisp paper relation, hence the
-  fuzzy algorithm is a bit-for-bit drop-in replacement of
-  ``WNCROD_optimized`` (see the module docstring of that file for the exactness
-  argument; the same argument applies here because every comparison is made on
-  the *float64* distance with the *float64* radius).
+* ``gamma = 0``  ->  hard threshold ``K(t) = 1[t <= 1]`` (exact crisp paper
+  relation, bit-for-bit identical to ``WNCROD_optimized``).
 * ``eps_j = 0`` (nominal attribute, or numerical attribute with zero variance)
   -> equality membership ``mu_j(x, y) = 1[x_j == y_j]``.  A graded similarity
   for nominal attributes is Idea C and is deliberately **not** implemented here.
+* legacy asymmetric kernels ``(a, b)`` can still be requested explicitly
+  (``a=1, b=2`` reproduces the old, inflated behaviour); they are kept only
+  for reproducibility of the earlier experiments and are **not** the default.
 
 Fuzzy counterparts of the paper quantities
 -------------------------------------------
@@ -73,7 +99,7 @@ the fuzzy membership of "x has an outside neighbour in attribute j".  Because
 ``d_min`` is the distance from ``x_j`` to the nearest object outside ``X``; it is
 computed in O(n log n) per attribute from the sorted outside values.
 
-At the crisp limit (``a = b = 1``) every ``mu_j`` is 0/1, so ``beta_j`` is
+At the crisp limit (``gamma = 0``) every ``mu_j`` is 0/1, so ``beta_j`` is
 0/1, ``POS_j`` is 0/1, ``NEB`` is 0/1 and ``NPB_j`` is 0/1 -- exactly the
 crisp paper definitions.
 
@@ -87,6 +113,10 @@ are kept as **hard** comparisons on the continuous ``NOM`` of this module:
     POS contribution : NOM(x, y) >= d3  and  y in POS_j(X)
 
 Softening those thresholds is Idea B and is out of scope for this stage.
+Because ``NOM`` is integral in the crisp case, the float comparisons above are
+exactly equivalent to the integer cut-offs ``k1, k2, k3`` used by the crisp
+optimised baseline (see ``wncrod_optimized.py``), so the crisp limit stays
+bit-for-bit exact.
 
 Complexity
 ----------
@@ -116,9 +146,9 @@ def fuzzy_membership(distance, r_flat, r_zero, dtype=np.float32):
     distance : array_like
         Non-negative distances (any shape).
     r_flat : float
-        Distance up to which the membership is exactly 1 (``a * eps``).
+        Distance up to which the membership is exactly 1.
     r_zero : float
-        Distance from which the membership is exactly 0 (``b * eps``).
+        Distance from which the membership is exactly 0.
     dtype : numpy dtype, optional
         dtype of the returned membership values.
 
@@ -171,14 +201,45 @@ def _nearest_outside_distance(v, out_vals):
 
 
 # ---------------------------------------------------------------------------
+#  kernel radii
+# ---------------------------------------------------------------------------
+def _resolve_radii(delta, gamma, legacy_a, legacy_b):
+    """Returns ``(r_flat, r_zero, hard_kernel)`` for the requested kernel.
+
+    ``gamma`` defines the symmetric kernel ``r_flat = (1-gamma) delta``,
+    ``r_zero = (1+gamma) delta``.  The legacy asymmetric pair ``(a, b)``
+    overrides it when given.
+    """
+    if legacy_a is not None or legacy_b is not None:
+        if legacy_a is None or legacy_b is None:
+            raise ValueError("legacy kernel needs both a and b")
+        a = float(legacy_a)
+        b = float(legacy_b)
+        if not (a > 0 and b >= a):
+            raise ValueError(f"require 0 < a <= b (got a={a}, b={b})")
+        r_flat = a * delta
+        r_zero = b * delta
+    else:
+        g = float(gamma)
+        if not (0.0 <= g < 1.0):
+            raise ValueError(f"require 0 <= gamma < 1 (got gamma={g})")
+        r_flat = (1.0 - g) * delta
+        r_zero = (1.0 + g) * delta
+
+    hard = bool(np.all(r_zero <= r_flat))
+    return r_flat, r_zero, hard
+
+
+# ---------------------------------------------------------------------------
 #  main routine
 # ---------------------------------------------------------------------------
 def fuzzy_wncrod(
     data,
     X_tem,
     lammda,
-    a: float = 1.0,
-    b: float = 1.0,
+    gamma: float = 0.5,
+    a: float | None = None,
+    b: float | None = None,
     block_size: int | None = None,
     dtype=np.float32,
 ):
@@ -196,20 +257,24 @@ def fuzzy_wncrod(
         ``data_loaders.load_subset``).  Integer indices must be unique.
     lammda : float
         Radius adjustment ``lambda`` of Eq. (8); ``eps_j = std_j / lammda``.
-    a : float, optional
-        Lower break point of the trapezoidal kernel, in units of ``eps_j``.
-        ``a = 1`` keeps the crisp plateau up to the paper radius.
-    b : float, optional
-        Upper break point of the trapezoidal kernel, in units of ``eps_j``.
-        Must satisfy ``b >= a``.  ``b = a`` gives a hard threshold.
+    gamma : float, optional
+        Symmetric kernel width in ``[0, 1)``.  The membership is 1 up to
+        ``(1 - gamma) eps_j`` and decays linearly to 0 at ``(1 + gamma) eps_j``.
+        ``gamma = 0`` is the exact crisp limit.  Default: ``0.5``.
+    a, b : float, optional
+        Legacy asymmetric kernel break points in units of ``eps_j``
+        (``r_flat = a eps_j``, ``r_zero = b eps_j``).  When given they override
+        ``gamma``.  Kept only for reproducibility of the earlier experiments;
+        ``a = 1, b = 2`` reproduces the inflated neighbourhood of the first
+        implementation.
     block_size : int, optional
         Number of ``X`` rows handled per block in the ``O(m |X|^2)`` pass.
         Default: about 2M entries per block (cache friendly).
     dtype : numpy dtype, optional
-        Precision of the Eq. (3) cardinalities (BLAS products).  ``np.float32``
-        (default) mirrors the crisp optimised baseline; both precisions are
-        exact at the crisp limit because the masks and the region vectors are
-        0/1 there.
+        Precision of the pair pass and of the Eq. (3) cardinalities (BLAS
+        products).  ``np.float32`` (default) is roughly twice as fast as
+        ``np.float64``; the crisp limit is evaluated in float64 internally so
+        that it stays bit-for-bit exact.
 
     Returns
     -------
@@ -219,18 +284,14 @@ def fuzzy_wncrod(
 
     Notes
     -----
-    With ``a = b = 1`` the result is bit-for-bit identical to
+    With ``gamma = 0`` the result is bit-for-bit identical to
     ``WNCROD_optimized(data, X_tem, lammda)``; see ``run_fuzzy1.py
     --verify-crisp`` for a runtime check.
     """
     # -- 0. validation ------------------------------------------------------
     lammda = float(lammda)
-    a = float(a)
-    b = float(b)
     if not lammda > 0:
         raise ValueError("lammda must be positive")
-    if not (a > 0 and b >= a):
-        raise ValueError(f"require 0 < a <= b (got a={a}, b={b})")
     if dtype not in (np.float32, np.float64):
         raise ValueError("dtype must be np.float32 or np.float64")
 
@@ -257,17 +318,17 @@ def fuzzy_wncrod(
         raise ValueError("X_tem must hold unique object indices")
     C_idx = np.flatnonzero(~in_X)                 # complement of X
 
-    # -- 2. radii (Eq. 8) and the NOM thresholds (Eq. 11) -------------------
+    # -- 2. radii (Eq. 8), kernel radii and the NOM thresholds (Eq. 11) -----
     D1, D2, D3 = m / 3, m / 2, 0.9 * m
     delta = np.zeros(m)
     ID = np.all(data <= 1.0, axis=0)              # numerical attributes
     if ID.any():
         delta[ID] = np.std(data[:, ID], axis=0) / lammda
 
-    r_flat = a * delta                            # plateau radius  (K = 1)
-    r_zero = b * delta                            # cut-off radius   (K = 0)
+    r_flat, r_zero, hard_kernel = _resolve_radii(delta, gamma, a, b)
     zero_radius = (r_flat <= 0.0) & (r_zero <= 0.0)   # nominal / zero variance
-    hard_radius = (~zero_radius) & (r_zero <= r_flat)  # a == b  ->  indicator
+    # a numeric attribute with zero variance also collapses to equality
+    hard_radius = (~zero_radius) & (r_zero <= r_flat)
 
     # -- 3. attribute-major float64 working copies ---------------------------
     work = np.ascontiguousarray(data, dtype=np.float64)
@@ -294,19 +355,30 @@ def fuzzy_wncrod(
         block_size = min(n_X, max(64, (1 << 21) // n_X))
     block_size = int(min(max(1, int(block_size)), n_X))
 
+    # The crisp limit is evaluated in float64 so that it stays bit-for-bit
+    # identical to the crisp baseline; the graded kernel may use float32.
+    # The legacy asymmetric kernel also stays in float64 so that it reproduces
+    # the outputs of the first implementation exactly.
+    legacy_mode = a is not None or b is not None
+    crisp_mode = bool(hard_kernel and np.all(r_zero == r_flat))
+    pair_dtype = np.float64 if (crisp_mode or legacy_mode) else dtype
+
     POS_f = np.ascontiguousarray(POS, dtype=dtype)   # (|X|, m)
     NPB_f = np.ascontiguousarray(NPB, dtype=dtype)   # (|X|, m)
     NEB_f = np.ascontiguousarray(NEB, dtype=dtype)   # (|X|,)
 
     cnt = np.empty((block_size, n_X), dtype=np.float64)
-    dbuf = np.empty((block_size, n_X), dtype=np.float64)
-    mbuf = np.empty((block_size, n_X), dtype=np.float64)
+    dbuf = np.empty((block_size, n_X), dtype=pair_dtype)
+    mbuf = np.empty((block_size, n_X), dtype=pair_dtype)
     ebuf = np.empty((block_size, n_X), dtype=bool)
     hit = np.empty((n_X, m), dtype=np.float64)
 
     neb_cnt = np.zeros(n_X, dtype=np.float64)       # |NEB^X(x)|
     npb_cnt = np.zeros((n_X, m), dtype=np.float64)  # |NPB^X_{nr_{c_j}}(x)|
     pos_cnt = np.zeros((n_X, m), dtype=np.float64)  # |POS^X_{nr_{c_j}}(x)|
+
+    # float32 view of the attribute values for the graded pair pass
+    VX_p = VX.astype(pair_dtype, copy=False) if pair_dtype != np.float64 else VX
 
     for start in range(0, n_X, block_size):
         stop = min(start + block_size, n_X)
@@ -324,7 +396,11 @@ def fuzzy_wncrod(
                 np.equal(vx[start:stop, None], vx[None, :], out=eq)
                 np.copyto(mu, eq)
             else:
-                np.subtract(vx[start:stop, None], vx[None, :], out=d)
+                if pair_dtype == np.float64:
+                    vx_p = vx
+                else:
+                    vx_p = VX_p[j]
+                np.subtract(vx_p[start:stop, None], vx_p[None, :], out=d)
                 np.abs(d, out=d)
                 if hard_radius[j]:
                     np.less_equal(d, r_flat[j], out=eq)
