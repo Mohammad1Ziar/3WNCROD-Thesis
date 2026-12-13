@@ -1,0 +1,8 @@
+{
+  "family": "Musk",
+  "n_union_samples": 3060,
+  "mean_subset_outlier_rate": 0.03514868235680726,
+  "min_subset_outlier_rate": 0.02632467094161323,
+  "max_subset_outlier_rate": 0.04292035398230089,
+  "mean_rf_ap": 1.0
+}

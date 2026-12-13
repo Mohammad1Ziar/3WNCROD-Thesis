@@ -1,0 +1,8 @@
+{
+  "family": "Wdbc",
+  "n_union_samples": 412,
+  "mean_subset_outlier_rate": 0.06672901190239522,
+  "min_subset_outlier_rate": 0.01928374655647383,
+  "max_subset_outlier_rate": 0.11904761904761904,
+  "mean_rf_ap": 0.9564814814814815
+}

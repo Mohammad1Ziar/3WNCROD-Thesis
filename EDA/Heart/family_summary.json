@@ -1,0 +1,8 @@
+{
+  "family": "Heart",
+  "n_union_samples": 162,
+  "mean_subset_outlier_rate": 0.06381304659568436,
+  "min_subset_outlier_rate": 0.030534351145038167,
+  "max_subset_outlier_rate": 0.08791208791208792,
+  "mean_rf_ap": 0.7266133557800224
+}

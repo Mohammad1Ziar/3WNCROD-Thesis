@@ -1,0 +1,8 @@
+{
+  "family": "German",
+  "n_union_samples": 714,
+  "mean_subset_outlier_rate": 0.01361721793094342,
+  "min_subset_outlier_rate": 0.006734006734006734,
+  "max_subset_outlier_rate": 0.01911764705882353,
+  "mean_rf_ap": 0.3429246613509595
+}

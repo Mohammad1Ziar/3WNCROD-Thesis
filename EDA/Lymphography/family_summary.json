@@ -1,0 +1,8 @@
+{
+  "family": "Lymphography",
+  "n_union_samples": 130,
+  "mean_subset_outlier_rate": 0.04681725646045801,
+  "min_subset_outlier_rate": 0.03278688524590164,
+  "max_subset_outlier_rate": 0.06060606060606061,
+  "mean_rf_ap": 0.7907407407407407
+}

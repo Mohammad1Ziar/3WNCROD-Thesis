@@ -1,0 +1,8 @@
+{
+  "family": "CreditA",
+  "n_union_samples": 425,
+  "mean_subset_outlier_rate": 0.06703631740071152,
+  "min_subset_outlier_rate": 0.03257328990228013,
+  "max_subset_outlier_rate": 0.09866666666666667,
+  "mean_rf_ap": 0.8132417577883264
+}

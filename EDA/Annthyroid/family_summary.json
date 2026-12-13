@@ -1,0 +1,8 @@
+{
+  "family": "Annthyroid",
+  "n_union_samples": 6864,
+  "mean_subset_outlier_rate": 0.08039780700429487,
+  "min_subset_outlier_rate": 0.06525953047598536,
+  "max_subset_outlier_rate": 0.09521005104043974,
+  "mean_rf_ap": 0.9330632783715895
+}

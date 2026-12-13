@@ -1,0 +1,8 @@
+{
+  "family": "Mammography",
+  "n_union_samples": 11150,
+  "mean_subset_outlier_rate": 0.010896611767463926,
+  "min_subset_outlier_rate": 0.006535156722739925,
+  "max_subset_outlier_rate": 0.01862843575929139,
+  "mean_rf_ap": 0.4572375461871292
+}

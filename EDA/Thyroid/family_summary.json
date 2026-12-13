@@ -1,0 +1,8 @@
+{
+  "family": "Thyroid",
+  "n_union_samples": 3772,
+  "mean_subset_outlier_rate": 0.023971140019986615,
+  "min_subset_outlier_rate": 0.023101433882103027,
+  "max_subset_outlier_rate": 0.02529923830250272,
+  "mean_rf_ap": 0.9702286950367007
+}

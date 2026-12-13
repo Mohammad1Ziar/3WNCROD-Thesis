@@ -1,0 +1,134 @@
+{
+  "analysis_timestamp": "2026-12-13T02:34:34+0330",
+  "seed": 42,
+  "subsets": 30,
+  "families": 10,
+  "runtime_seconds": 232.87325310707092,
+  "software": {
+    "python": "3.13.12",
+    "numpy": "2.1.3",
+    "pandas": "2.2.3",
+    "scipy": "1.18.1",
+    "scikit_learn": "1.9.1",
+    "matplotlib": "3.9.3"
+  },
+  "inputs": [
+    {
+      "name": "annthyroid.mat",
+      "bytes": 86041,
+      "sha256": "abc099337d63db473b401cf3244f30a745a6610e9335f25d0aa1cc6c1461ff8d"
+    },
+    {
+      "name": "annthyroidori.csv",
+      "bytes": 275542,
+      "sha256": "34aef8dbb347430e74a3cba5e2e0026018a7bd47dda1179347a75db78c22595b"
+    },
+    {
+      "name": "creditA_plus_42_variant1.mat",
+      "bytes": 9134,
+      "sha256": "1b6da7a22f939f856f78851598bc78e307ab9d68a0c84e2ade2932cf33d6fa55"
+    },
+    {
+      "name": "creditA_plus_42_variant1ori.csv",
+      "bytes": 18924,
+      "sha256": "056bd3b2d69c0a926ac3839cc263f049a46a3cfb9d46b2ea853c52d86cc019d1"
+    },
+    {
+      "name": "german_1_14_variant1.mat",
+      "bytes": 13485,
+      "sha256": "7707b503948ff5232befb38479a312376594c60aefa6907833374a2c788f9f8d"
+    },
+    {
+      "name": "german_1_14_variant1ori.csv",
+      "bytes": 56951,
+      "sha256": "b8b060e7797319bd9573edd424831ceff79af136b5bea2bc82960ffe5a49336f"
+    },
+    {
+      "name": "heart270_2_16_variant1.mat",
+      "bytes": 3201,
+      "sha256": "2693b6ac4415f3724c0809f6f25272dfc09f912b53763c0b5908aac1267e41b2"
+    },
+    {
+      "name": "heart270_2_16_variant1ori.csv",
+      "bytes": 6153,
+      "sha256": "81b54d6c5c7489ae8bafbceba21598921580ef4d131aecf4fad41c98ac4eb2c2"
+    },
+    {
+      "name": "lymphography.mat",
+      "bytes": 919,
+      "sha256": "bb0071c7dcfd8cce4c660ebbc73b3178f906596c9871eb74c63da3a4e48e4dc2"
+    },
+    {
+      "name": "lymphographyori.csv",
+      "bytes": 5840,
+      "sha256": "d4ed9ac736923eb466faafe05443a7397ad21c8edc7ebfb6df4973869001b066"
+    },
+    {
+      "name": "mammography.mat",
+      "bytes": 215820,
+      "sha256": "d14cc8f06803f969a42182eaa069a49eb14bc83273f72905b546566ddd5a7c9f"
+    },
+    {
+      "name": "mammographyori.csv",
+      "bytes": 805805,
+      "sha256": "be4874394b04e4bdd78b952948468aae47d170ce25d00ac0763b7aec396507d0"
+    },
+    {
+      "name": "mushroom_p_221_variant1.mat",
+      "bytes": 16954,
+      "sha256": "86256ee51b081bab9292d071347dc406e11552038373f3f8ee60aa9934959904"
+    },
+    {
+      "name": "mushroom_p_221_variant1ori.csv",
+      "bytes": 208163,
+      "sha256": "f7041fb5f7b97cb5f4f8870f9d0a397829bd56ff0e6509cc32a9dd84dbd73048"
+    },
+    {
+      "name": "musk.mat",
+      "bytes": 1091759,
+      "sha256": "16bd407c657ba440b0a52ba512ea86669f58e09e5819543af005d7cd5127e10d"
+    },
+    {
+      "name": "muskori.csv",
+      "bytes": 2041355,
+      "sha256": "a3502e7e3c28a0e9828e5c47c004cfaee80a2bdebe832b51a01e5ba50eff969b"
+    },
+    {
+      "name": "thyroid.mat",
+      "bytes": 52501,
+      "sha256": "5b30bac96b399b94e6b681fcfaa4d3f378bbc2ad6344b4b55fb68c9bf73b8c29"
+    },
+    {
+      "name": "thyroidori.csv",
+      "bytes": 355402,
+      "sha256": "4790843f2f973bd73a2976a6a8df3cd1e8c731e544ad1dfb119a3cb6ed113532"
+    },
+    {
+      "name": "wdbc_M_39_variant1.mat",
+      "bytes": 2728,
+      "sha256": "c37def19a6c4116b04aea5c981fb98b492806e5b70e08069aee81db99be6b76c"
+    },
+    {
+      "name": "wdbc_M_39_variant1ori.csv",
+      "bytes": 10259,
+      "sha256": "d1a49255966ef8a8817abfc05c148b1fdb8f0a02d8bb65510d4436590c163005"
+    }
+  ],
+  "parameters": {
+    "cv_folds": 3,
+    "iqr_multiplier": 1.5,
+    "mad_threshold": 3.5,
+    "high_spearman_threshold": 0.95,
+    "missing_tokens": [
+      "",
+      "?",
+      "NA",
+      "N/A",
+      "null",
+      "None",
+      "."
+    ],
+    "pca_max_components": 10,
+    "isolation_forest_trees": 150
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "family": "Mushroom",
+  "n_union_samples": 4429,
+  "mean_subset_outlier_rate": 0.06379398566958563,
+  "min_subset_outlier_rate": 0.009083402146985962,
+  "max_subset_outlier_rate": 0.1170406306852638,
+  "mean_rf_ap": 1.0
+}
