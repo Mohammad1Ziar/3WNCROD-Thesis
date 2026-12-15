@@ -1,0 +1,80 @@
+{
+  "scale_mode": "winsorized_std",
+  "winsor_alpha": 0.05,
+  "winsor_quantiles": [
+    0.05,
+    0.95
+  ],
+  "standard_deviation_ddof": 0,
+  "fallback": "ordinary std when the Winsorized std is exactly zero",
+  "lambda_grid": [
+    0.1,
+    0.2,
+    0.3,
+    0.4,
+    0.5,
+    0.6,
+    0.7,
+    0.8,
+    0.9,
+    1.0,
+    1.1,
+    1.2,
+    1.3,
+    1.4,
+    1.5,
+    1.6,
+    1.7,
+    1.8,
+    1.9,
+    2.0
+  ],
+  "nominal_subsets_single_lambda": {
+    "value": 1.0,
+    "subsets": [
+      "L1",
+      "L2",
+      "L3",
+      "M1",
+      "M2",
+      "M3"
+    ]
+  },
+  "early_stop": {
+    "threshold": 1.0,
+    "policy": "AP and ROC-AUC stop independently; shared sweep ends when both stop"
+  },
+  "subsets": [
+    "A1",
+    "A2",
+    "A3",
+    "C1",
+    "C2",
+    "C3",
+    "G1",
+    "G2",
+    "G3",
+    "H1",
+    "H2",
+    "H3",
+    "L1",
+    "L2",
+    "L3",
+    "MA1",
+    "MA2",
+    "MA3",
+    "M1",
+    "M2",
+    "M3",
+    "MU1",
+    "MU2",
+    "MU3",
+    "TH1",
+    "TH2",
+    "TH3",
+    "W1",
+    "W2",
+    "W3"
+  ],
+  "output_directory": "D:\\9.Main-Win-env\\1.Thesis-Env\\3WNCROD-Thesis\\result\\9_Robust Radius1.1(median)"
+}

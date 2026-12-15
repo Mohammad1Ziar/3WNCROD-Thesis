@@ -87,11 +87,13 @@ def generate_group_plots(group_name: str, group_subsets: list, sweep_data: dict,
     plt.figure(figsize=(8, 5))
     for i, sub_name in enumerate(group_subsets):
         vals = sweep_data[sub_name]["aps"]
-        plt.plot(DEFAULT_LAMBDAS, vals, marker=markers[i], linewidth=2.0, markersize=5, color=colors[i], label=sub_name)
+        lambdas = sweep_data[sub_name]["lambdas"]
+        plt.plot(lambdas, vals, marker=markers[i], linewidth=2.0, markersize=5, color=colors[i], label=sub_name)
     plt.title(f"Average Precision (AP) vs. λ — {group_name}", fontsize=13, fontweight="bold")
     plt.xlabel("λ (Radius Adjustment Parameter)", fontsize=11)
     plt.ylabel("Average Precision (AP)", fontsize=11)
-    plt.xticks(DEFAULT_LAMBDAS, rotation=45, fontsize=8)
+    plot_lambdas = sorted({lam for sub in group_subsets for lam in sweep_data[sub]["lambdas"]})
+    plt.xticks(plot_lambdas, rotation=45, fontsize=8)
     plt.grid(True, linestyle="--", alpha=0.6)
     plt.legend(loc="best", fontsize=10)
     plt.tight_layout()
@@ -109,11 +111,13 @@ def generate_group_roc_plots(group_name: str, group_subsets: list, sweep_data: d
     plt.figure(figsize=(8, 5))
     for i, sub_name in enumerate(group_subsets):
         vals = sweep_data[sub_name]["aucs"]
-        plt.plot(DEFAULT_LAMBDAS, vals, marker=markers[i], linewidth=2.0, markersize=5, color=colors[i], label=sub_name)
+        lambdas = sweep_data[sub_name]["lambdas"]
+        plt.plot(lambdas, vals, marker=markers[i], linewidth=2.0, markersize=5, color=colors[i], label=sub_name)
     plt.title(f"ROC-AUC vs. λ — {group_name}", fontsize=13, fontweight="bold")
     plt.xlabel("λ (Radius Adjustment Parameter)", fontsize=11)
     plt.ylabel("ROC-AUC", fontsize=11)
-    plt.xticks(DEFAULT_LAMBDAS, rotation=45, fontsize=8)
+    plot_lambdas = sorted({lam for sub in group_subsets for lam in sweep_data[sub]["lambdas"]})
+    plt.xticks(plot_lambdas, rotation=45, fontsize=8)
     plt.grid(True, linestyle="--", alpha=0.6)
     plt.legend(loc="best", fontsize=10)
     plt.tight_layout()
@@ -125,7 +129,7 @@ def run_optimized_pipeline():
     print("=" * 85)
     print("🚀 Running Optimized 3WNCROD on All 30 Subsets")
     print(f"📁 Output Directory: {BASE_RESULTS_DIR}")
-    print(f"📊 24 Numerical Subsets: Full Sweep over {len(DEFAULT_LAMBDAS)} Lambdas")
+    print(f"📊 24 Numerical Subsets: Lambda Sweep (stops when AP and ROC-AUC both reach 1.0)")
     print(f"🏷️  6 Nominal Subsets: {sorted(list(NOMINAL_SUBSETS))} (Single execution, λ=1.0)")
     print("=" * 85)
 
@@ -163,6 +167,9 @@ def run_optimized_pipeline():
             sweep_aucs = []
             sweep_aps = []
             sweep_times = []
+            swept_lambdas = []
+            ap_reached_one = False
+            auroc_reached_one = False
 
             for lam in DEFAULT_LAMBDAS:
                 t0 = time.perf_counter()
@@ -172,20 +179,29 @@ def run_optimized_pipeline():
                 sweep_aucs.append(metrics["auroc"])
                 sweep_aps.append(metrics["ap"])
                 sweep_times.append(elapsed)
+                swept_lambdas.append(lam)
+
+                if not ap_reached_one and metrics["ap"] >= 1.0:
+                    ap_reached_one = True
+                if not auroc_reached_one and metrics["auroc"] >= 1.0:
+                    auroc_reached_one = True
+                if ap_reached_one and auroc_reached_one:
+                    print(f"  [{sub_name:4s}] (Numeric) AP and ROC-AUC have both reached 1.0 — stopping search at λ={lam}.")
+                    break
 
             best_idx_ap = int(np.argmax(sweep_aps))
             best_ap = sweep_aps[best_idx_ap]
-            best_lam_ap = DEFAULT_LAMBDAS[best_idx_ap]
+            best_lam_ap = swept_lambdas[best_idx_ap]
             time_best_ap = sweep_times[best_idx_ap]
 
             best_idx_auc = int(np.argmax(sweep_aucs))
             best_auc = sweep_aucs[best_idx_auc]
-            best_lam_auc = DEFAULT_LAMBDAS[best_idx_auc]
+            best_lam_auc = swept_lambdas[best_idx_auc]
             time_best_auc = sweep_times[best_idx_auc]
 
             total_search_time_ap = sum(sweep_times)
             total_search_time_auc = sum(sweep_times)
-            sweep_data[sub_name] = {"aps": sweep_aps, "aucs": sweep_aucs}
+            sweep_data[sub_name] = {"aps": sweep_aps, "aucs": sweep_aucs, "lambdas": swept_lambdas}
 
             print(f"  [{sub_name:4s}] (Numeric) Done in {total_search_time_ap:.2f}s | Best AP: {best_ap:.4f} (λ={best_lam_ap}, Paper: {paper_ap:.3f}) | Best ROC: {best_auc:.4f} (λ={best_lam_auc}, Paper: {paper_auc:.3f})")
 
@@ -291,5 +307,4 @@ def run_optimized_pipeline():
 
 if __name__ == "__main__":
     run_optimized_pipeline()
-
 
