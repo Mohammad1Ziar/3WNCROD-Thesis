@@ -41,7 +41,7 @@ CHARTS_DIR: Path = RESULT_DIR / "Charts"
 
 def plot_fig4_charts(
     roc_curves: Dict[str, List[float]],
-    lambdas: List[float],
+    roc_lambdas: Dict[str, List[float]],
     charts_dir: Path,
 ) -> None:
     """Generates the 8 Fig. 4 sensitivity plots (ROC AUC vs lambda) for numerical/mixed datasets."""
@@ -59,7 +59,7 @@ def plot_fig4_charts(
         for idx, (registry_key, legend_label) in enumerate(subset_entries):
             style = styles[idx % len(styles)]
             ax.plot(
-                lambdas,
+                roc_lambdas[registry_key],
                 roc_curves[registry_key],
                 label=legend_label,
                 color=style["color"],
@@ -95,6 +95,7 @@ def run_all() -> None:
     table2_rows: List[Dict[str, Any]] = []
     curve_rows: List[Dict[str, Any]] = []
     roc_curves: Dict[str, List[float]] = {}
+    roc_lambdas: Dict[str, List[float]] = {}
 
     subset_names = list(SUBSET_REGISTRY.keys())
     total_subsets = len(subset_names)
@@ -126,6 +127,7 @@ def run_all() -> None:
                 }
             )
             roc_list.append(roc_val)
+            roc_lambdas.setdefault(subset_name, []).append(lam)
             curve_rows.append(
                 {
                     "Subset": subset_name,
@@ -135,6 +137,9 @@ def run_all() -> None:
                     "Time_Sec": time_val,
                 }
             )
+
+            if roc_val == 1.0 and ap_val == 1.0:
+                break
 
         total_search_time = round(time.perf_counter() - search_start, 4)
         roc_curves[subset_name] = roc_list
@@ -187,7 +192,7 @@ def run_all() -> None:
     print(f"Saved Table 2: {t2_path}")
     print(f"Saved Lambda Curves: {curves_path}")
 
-    plot_fig4_charts(roc_curves, LAMBDAS, CHARTS_DIR)
+    plot_fig4_charts(roc_curves, roc_lambdas, CHARTS_DIR)
     print("\nReproduction completed successfully.")
 
 
