@@ -187,11 +187,7 @@ evaluation/trial budget. The hybrid result is included from its separate
 | FeatureWise2 (Pass 5) | 0.833 | 0.972 | 30 |
 | FeatureWise3 (Pass 4) | 0.826 | 0.971 | 30 |
 | Optuna TPE (100 trials) | 0.814 | 0.964 | 30 |
-| Optuna TPE (200 trials) | 0.818 | 0.966 | 30 |
 | Optuna TPE (400 trials) | 0.824 | 0.967 | 30 |
-| CMA-ES (100 evaluations) | 0.791 | 0.962 | 30 |
-| CMA-ES (200 evaluations) | 0.801 | 0.965 | 30 |
-| CMA-ES (400 evaluations) | 0.810 | 0.968 | 30 |
 | Hybrid DE + coordinate polish | 0.840 | 0.970 | 30 |
 
 ### Average search and best-lambda execution times
@@ -212,7 +208,6 @@ environment and are not directly comparable to the paper's reported times.
 | FeatureWise2 (Pass 5) | 225.1869 | 0.2730 | 0.2660 | 30/30 |
 | FeatureWise3 (Pass 4) | 258.7987 | 0.2860 | 0.2910 | 30/30 |
 | Optuna TPE (100 trials) | 60.4855 | 0.3260 | 0.3272 | 30/30 |
-| Optuna TPE (200 trials) | 96.7902 | 0.2541 | 0.2610 | 30/30 |
 | Optuna TPE (400 trials) | 205.0098 | 0.2928 | 0.2781 | 30/30 |
 | Hybrid DE + coordinate polish | 300.9546 | 0.2633 | 0.2643 | 30/30 |
 

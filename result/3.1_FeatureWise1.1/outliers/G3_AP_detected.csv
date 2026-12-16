@@ -1,0 +1,4 @@
+dataset_row_index,anomaly_score,score_rank,true_label
+321,0.3499983131478437,1,1
+693,0.3420176947814998,3,1
+144,0.332037172599474,4,1
