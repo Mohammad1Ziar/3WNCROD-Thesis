@@ -69,7 +69,7 @@ _CORE_SPEC.loader.exec_module(_CORE_MODULE)
 WNCROD_featurewise = _CORE_MODULE.WNCROD_featurewise
 
 # destination of tables and outlier exports
-BASE_RESULTS_DIR = PROJECT_ROOT / "result" / "3.1_FeatureWise1.1"
+BASE_RESULTS_DIR = PROJECT_ROOT / "result" / "3_FeatureWise"
 OUTLIERS_DIR = BASE_RESULTS_DIR / "outliers"
 BASE_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 OUTLIERS_DIR.mkdir(parents=True, exist_ok=True)

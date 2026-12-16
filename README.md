@@ -204,7 +204,7 @@ environment and are not directly comparable to the paper's reported times.
 |---|---:|---:|---:|---:|
 | Reproduction (global lambda) | 131.45 | 11.81 | 11.79 | 30/30 |
 | Runtime-optimized (global lambda) | 5.5917 | 0.2904 | 0.2974 | 30/30 |
-| FeatureWise (one pass) | 91.9525 | 0.2880 | 0.2993 | 30/30 |
+| FeatureWise (one pass) | 81.1323 | 0.4718 | 4616 | 30/30 |
 | FeatureWise2 (Pass 5) | 225.1869 | 0.2730 | 0.2660 | 30/30 |
 | FeatureWise3 (Pass 4) | 258.7987 | 0.2860 | 0.2910 | 30/30 |
 | Optuna TPE (100 trials) | 60.4855 | 0.3260 | 0.3272 | 30/30 |
