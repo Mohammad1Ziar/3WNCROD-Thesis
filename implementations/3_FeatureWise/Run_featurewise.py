@@ -1,48 +1,43 @@
 """
-Feature-wise (per-attribute lambda) benchmark runner for the 3WNCROD algorithm.
+Feature-wise (per-attribute lambda) benchmark runner for the 3WNCROD algorithm
+(Variant 1.1: two-round Global -> FeatureWise search + outlier index export).
 
 Idea under test
 ---------------
-The baseline 3WNCROD uses a **single global** radius adjustment parameter
-``lambda`` for every condition attribute (Eq. 8 of the paper):
-
-    delta_j = std(c_j) / lambda
-
-This runner replaces it by **one lambda per attribute** (the "FeatureWise"
-idea of this thesis):
-
-    delta_j = std(c_j) / lambda_j
-
-and searches the vector ``(lambda_1, ..., lambda_m)`` with greedy coordinate
-ascent.  The search always starts with every lambda equal to 1, then visits
-each active attribute in order, trying every candidate in {0.1, 0.2, ..., 3.0}
-while keeping the other lambdas fixed.  The best candidate is kept. As soon as
-a metric reaches 1.0, the search for that metric stops.
+1. **Round 1 (Global Search)**:
+   For every selected subset, test a single global ``lambda`` across all
+   attributes over {0.1, 0.2, ..., 3.0} (starting at 1.0). Any metric (AP or
+   ROC-AUC) that reaches 1.0 stops immediately. Subsets where both metrics
+   reach 1.0 (or subsets with no numerical attributes) are set aside.
+2. **Round 2 (FeatureWise Search)**:
+   For the remaining subsets (and remaining metrics < 1.0), replace the global
+   lambda by **one lambda per attribute** (``delta_j = std(c_j) / lambda_j``)
+   and run greedy coordinate ascent starting from every lambda equal to 1.0.
+   As soon as a metric reaches 1.0, the search for that metric stops.
 
 The algorithm itself is the runtime-optimised 3WNCROD of
 ``implementations/2_Running Time Optimised`` with the per-attribute divisor
 added; it lives in ``wncrod_featurewise.py`` next to this file.
 
-Only two artefacts are written (no plots):
+Outputs written to ``result/3.1_FeatureWise1.1/``:
 
-    result/3_FeatureWise/Table1_Performance_Comparison_<subsets>.csv
+    Table1_Performance_Comparison_<subsets>.csv
         Subset | Best_Lambda_AP | Best_AP | Paper_AP |
                 Best_Lambda_ROC | Best_ROC_AUC | Paper_ROC_AUC
-    result/3_FeatureWise/Table2_RunningTime_Comparison_<subsets>.csv
+    Table2_RunningTime_Comparison_<subsets>.csv
         Subset | Time_Best_AP_sec | Time_Best_ROC_sec |
                 Total_Search_Time_sec | Paper_Time_sec
-
-Both tables end with an "Average" row.
+    Outliers_Summary_<subsets>.csv
+        Combined detected and missed outliers across all selected subsets
+        (with ``dataset_row_index``, ``anomaly_score``, ``score_rank``,
+         ``true_label``, ``Status``, ``Metric``, ``Subset``).
+    outliers/<subset>_<AP|ROC>_<detected|missed>.csv
+        Per-subset detected and missed outlier tables with ``dataset_row_index``.
 
 Run it from the project root and name one or more main datasets or subsets:
 
-    python implementations\\3_FeatureWise\\Run_featurewise.py A TH2
-    python implementations\\3_FeatureWise\\Run_featurewise.py ALL
-
-Main dataset codes (A, C, G, H, L, MA, M, MU, TH, W) expand to their three
-subsets. ``ALL`` runs all 30 subsets. The output tables always include all
-subsets and the fixed paper results; unselected algorithm-result cells remain
-blank. Filenames identify the selected subsets, so previous tables are kept.
+    python implementations\\3.1_FeatureWise1.1\\Run_featurewise.py A TH2
+    python implementations\\3.1_FeatureWise1.1\\Run_featurewise.py ALL
 """
 
 import argparse
@@ -64,7 +59,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from data_loaders import load_subset
 from data_loaders.criteria import SUBSET_REGISTRY
-from evaluators import evaluate_predictions
+from evaluators import evaluate_predictions, identify_outliers
 
 # core algorithm of this idea (optimised 3WNCROD + per-attribute lambda)
 CORE_PATH = Path(__file__).resolve().with_name("wncrod_featurewise.py")
@@ -73,9 +68,11 @@ _CORE_MODULE = importlib.util.module_from_spec(_CORE_SPEC)
 _CORE_SPEC.loader.exec_module(_CORE_MODULE)
 WNCROD_featurewise = _CORE_MODULE.WNCROD_featurewise
 
-# destination of the two tables
-BASE_RESULTS_DIR = PROJECT_ROOT / "result" / "3_FeatureWise"
+# destination of tables and outlier exports
+BASE_RESULTS_DIR = PROJECT_ROOT / "result" / "3.1_FeatureWise1.1"
+OUTLIERS_DIR = BASE_RESULTS_DIR / "outliers"
 BASE_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+OUTLIERS_DIR.mkdir(parents=True, exist_ok=True)
 
 # ---------------------------------------------------------------------------
 # benchmark constants
@@ -179,6 +176,59 @@ def timed_run(data: np.ndarray, X_tem: np.ndarray, lam_vec: np.ndarray):
     return scores, time.perf_counter() - t0
 
 
+def global_lambda_search(data, X_tem, y, candidates, subset_name):
+    """Round 1: Global scalar lambda search for both AP and ROC-AUC.
+
+    Starts at ``lambda = 1.0``, then evaluates the remaining candidates in
+    ``candidates``. Stops early as soon as both AP and ROC-AUC reach 1.0.
+
+    Returns
+    -------
+    dict with keys:
+        lam_ap, best_ap, lam_roc, best_roc, n_runs
+    """
+    m = data.shape[1]
+    ordered_candidates = [1.0] + [c for c in candidates if c != 1.0]
+
+    best_ap = -1.0
+    best_lam_ap = 1.0
+    best_roc = -1.0
+    best_lam_roc = 1.0
+    n_runs = 0
+
+    for c in ordered_candidates:
+        n_runs += 1
+        lam_vec = np.full(m, float(c), dtype=float)
+        scores = WNCROD_featurewise(data, X_tem, lam_vec)
+        metrics = evaluate_predictions(y_true=y, scores=scores, X_tem=X_tem)
+        ap_val = metrics["ap"]
+        roc_val = metrics["auroc"]
+
+        if best_ap < 1.0 and ap_val > best_ap:
+            best_ap = ap_val
+            best_lam_ap = float(c)
+        if best_roc < 1.0 and roc_val > best_roc:
+            best_roc = roc_val
+            best_lam_roc = float(c)
+
+        if best_ap >= 1.0 and best_roc >= 1.0:
+            break
+
+    print(
+        f"      [{subset_name}/Global] {n_runs} run(s) -> "
+        f"best AP = {best_ap:.4f} (lambda={best_lam_ap:g}), "
+        f"best ROC = {best_roc:.4f} (lambda={best_lam_roc:g})",
+        flush=True,
+    )
+    return {
+        "lam_ap": np.full(m, best_lam_ap, dtype=float),
+        "best_ap": best_ap,
+        "lam_roc": np.full(m, best_lam_roc, dtype=float),
+        "best_roc": best_roc,
+        "n_runs": n_runs,
+    }
+
+
 def greedy_lambda_search(data, X_tem, y, candidates, metric_key, active,
                          subset_name, metric_label):
     """Greedy coordinate ascent over one lambda per numerical attribute.
@@ -240,6 +290,35 @@ def format_lambda_vector(vec, max_items=None) -> str:
     return "[" + ",".join(values) + "]"
 
 
+def save_subset_outliers(
+    sub_name: str,
+    metric_label: str,
+    y: np.ndarray,
+    scores: np.ndarray,
+    X_tem: np.ndarray,
+) -> tuple[pd.DataFrame, int, int]:
+    """Identify and export detected/missed outliers for a subset and metric."""
+    df_detected, df_missed = identify_outliers(y_true=y, scores=scores, X_tem=X_tem)
+
+    detected_path = OUTLIERS_DIR / f"{sub_name}_{metric_label}_detected.csv"
+    missed_path = OUTLIERS_DIR / f"{sub_name}_{metric_label}_missed.csv"
+    df_detected.to_csv(detected_path, index=False)
+    df_missed.to_csv(missed_path, index=False)
+
+    df_det_tagged = df_detected.copy()
+    df_det_tagged.insert(0, "Subset", sub_name)
+    df_det_tagged.insert(1, "Metric", metric_label)
+    df_det_tagged.insert(2, "Status", "detected")
+
+    df_mis_tagged = df_missed.copy()
+    df_mis_tagged.insert(0, "Subset", sub_name)
+    df_mis_tagged.insert(1, "Metric", metric_label)
+    df_mis_tagged.insert(2, "Status", "missed")
+
+    combined = pd.concat([df_det_tagged, df_mis_tagged], ignore_index=True)
+    return combined, len(df_detected), len(df_missed)
+
+
 # ---------------------------------------------------------------------------
 # main pipeline
 # ---------------------------------------------------------------------------
@@ -253,19 +332,219 @@ def run_featurewise_pipeline(dataset_names: list[str]) -> None:
         raise ValueError("Subset names must not be repeated.")
 
     print("=" * 95)
-    print("Running 3WNCROD+ FeatureWise (independent lambda per attribute)")
+    print("Running 3WNCROD+ FeatureWise 1.1 (Two-Round: Global -> FeatureWise + Outlier Export)")
     print(f"Selected subsets: {', '.join(dataset_names)}")
     print(f"Output directory: {BASE_RESULTS_DIR}")
-    print(f"Lambda grid per attribute: {len(DEFAULT_LAMBDAS)} candidates "
+    print(f"Outliers directory: {OUTLIERS_DIR}")
+    print(f"Lambda grid: {len(DEFAULT_LAMBDAS)} candidates "
           f"({DEFAULT_LAMBDAS[0]} ... {DEFAULT_LAMBDAS[-1]})")
-    print("Search of a metric stops as soon as the metric reaches 1.0")
-    print("Each metric's search starts with every lambda equal to 1.")
+    print("Round 1: Global lambda search on all selected subsets (subsets reaching 1.0 are set aside).")
+    print("Round 2: FeatureWise coordinate search on remaining subsets (starts from lambda=1.0).")
     print("All 30 subsets will appear in the tables; unselected run results stay blank.")
     print("=" * 95)
 
+    selected_subsets = set(dataset_names)
+    subset_results = {}
+    remaining_subsets = []
+    set_aside_names = []
+
+    # ----------------------------------------------------------------------
+    # ROUND 1: Global Search across all selected subsets
+    # ----------------------------------------------------------------------
+    print("\n" + "-" * 95)
+    print("ROUND 1: GLOBAL LAMBDA SEARCH")
+    print("-" * 95)
+
+    for sub_name in PAPER_RESULTS:
+        if sub_name not in selected_subsets:
+            continue
+
+        paper_auc, paper_ap, _ = PAPER_RESULTS[sub_name]
+        print(f"\n  > [{sub_name}] loading data ...", flush=True)
+
+        try:
+            _, y, X_tem = load_subset(sub_name, validate=False)
+            mat_file = SUBSET_REGISTRY[sub_name]["mat_file"]
+            mat_path = PROJECT_ROOT / "baseline" / "datasets" / mat_file
+            data_raw = scipy.io.loadmat(str(mat_path))["trandata"][:, :-1].astype(float)
+            active = active_attributes(data_raw)
+
+            if active.size == 0:
+                lam_vec = np.ones(data_raw.shape[1], dtype=float)
+                scores, elapsed = timed_run(data_raw, X_tem, lam_vec)
+                metrics = evaluate_predictions(y_true=y, scores=scores, X_tem=X_tem)
+                best_ap, best_auc = metrics["ap"], metrics["auroc"]
+
+                df_out_ap, det_ap, mis_ap = save_subset_outliers(
+                    sub_name, "AP", y, scores, X_tem)
+                df_out_roc, det_roc, mis_roc = save_subset_outliers(
+                    sub_name, "ROC", y, scores, X_tem)
+
+                subset_results[sub_name] = {
+                    "best_lam_ap": "-",
+                    "best_ap": best_ap,
+                    "best_lam_auc": "-",
+                    "best_auc": best_auc,
+                    "time_best_ap": elapsed,
+                    "time_best_roc": elapsed,
+                    "total_search_time": elapsed,
+                    "outlier_frames": [df_out_ap, df_out_roc],
+                }
+                set_aside_names.append(sub_name)
+                print(f"  SET ASIDE [{sub_name}] lambda-independent (no numerical attribute)")
+                print(f"      AP = {best_ap:.4f} (Paper: {paper_ap:.3f}) | "
+                      f"ROC = {best_auc:.4f} (Paper: {paper_auc:.3f}) | "
+                      f"Outliers AP({det_ap}/{det_ap + mis_ap}) ROC({det_roc}/{det_roc + mis_roc})")
+            else:
+                t_r1 = time.perf_counter()
+                g_res = global_lambda_search(data_raw, X_tem, y, DEFAULT_LAMBDAS, sub_name)
+                r1_elapsed = time.perf_counter() - t_r1
+
+                need_ap = g_res["best_ap"] < 1.0
+                need_roc = g_res["best_roc"] < 1.0
+
+                if not need_ap and not need_roc:
+                    scores_ap, time_best_ap = timed_run(data_raw, X_tem, g_res["lam_ap"])
+                    scores_roc, time_best_roc = timed_run(data_raw, X_tem, g_res["lam_roc"])
+                    total_search_time = time.perf_counter() - t_r1
+
+                    metrics_ap = evaluate_predictions(y_true=y, scores=scores_ap, X_tem=X_tem)
+                    metrics_roc = evaluate_predictions(y_true=y, scores=scores_roc, X_tem=X_tem)
+                    best_ap, best_auc = metrics_ap["ap"], metrics_roc["auroc"]
+
+                    df_out_ap, det_ap, mis_ap = save_subset_outliers(
+                        sub_name, "AP", y, scores_ap, X_tem)
+                    df_out_roc, det_roc, mis_roc = save_subset_outliers(
+                        sub_name, "ROC", y, scores_roc, X_tem)
+
+                    subset_results[sub_name] = {
+                        "best_lam_ap": format_lambda_vector(g_res["lam_ap"]),
+                        "best_ap": best_ap,
+                        "best_lam_auc": format_lambda_vector(g_res["lam_roc"]),
+                        "best_auc": best_auc,
+                        "time_best_ap": time_best_ap,
+                        "time_best_roc": time_best_roc,
+                        "total_search_time": total_search_time,
+                        "outlier_frames": [df_out_ap, df_out_roc],
+                    }
+                    set_aside_names.append(sub_name)
+                    print(f"  SET ASIDE [{sub_name}] reached 1.0 in Round 1 (Global Search, {g_res['n_runs']} runs)")
+                    print(f"      Best AP  = {best_ap:.4f} (Paper: {paper_ap:.3f})  "
+                          f"| Best ROC = {best_auc:.4f} (Paper: {paper_auc:.3f})  "
+                          f"| search {total_search_time:.2f}s")
+                    print(f"      Outliers (AP):  {det_ap} detected, {mis_ap} missed | "
+                          f"(ROC): {det_roc} detected, {mis_roc} missed")
+                else:
+                    remaining_subsets.append((sub_name, data_raw, y, X_tem, active, g_res, r1_elapsed))
+                    ap_status = "DONE(1.0)" if not need_ap else f"{g_res['best_ap']:.4f}"
+                    roc_status = "DONE(1.0)" if not need_roc else f"{g_res['best_roc']:.4f}"
+                    print(f"  QUEUED [{sub_name}] for Round 2 (FeatureWise) "
+                          f"[AP={ap_status}, ROC={roc_status}]")
+
+        except Exception as exc:
+            print(f"  FAILED [{sub_name}] in Round 1: {type(exc).__name__}: {exc}")
+            subset_results[sub_name] = {
+                "best_lam_ap": "-",
+                "best_ap": float("nan"),
+                "best_lam_auc": "-",
+                "best_auc": float("nan"),
+                "time_best_ap": float("nan"),
+                "time_best_roc": float("nan"),
+                "total_search_time": float("nan"),
+                "outlier_frames": [],
+            }
+
+    print("\n" + "-" * 95)
+    print(f"ROUND 1 SUMMARY: {len(set_aside_names)} subset(s) set aside "
+          f"({', '.join(set_aside_names) if set_aside_names else 'none'}); "
+          f"{len(remaining_subsets)} subset(s) remaining for Round 2 "
+          f"({', '.join(item[0] for item in remaining_subsets) if remaining_subsets else 'none'}).")
+    print("-" * 95)
+
+    # ----------------------------------------------------------------------
+    # ROUND 2: FeatureWise Search on remaining subsets
+    # ----------------------------------------------------------------------
+    if remaining_subsets:
+        print("\n" + "-" * 95)
+        print("ROUND 2: FEATUREWISE SEARCH ON REMAINING SUBSETS")
+        print("-" * 95)
+
+    for sub_name, data_raw, y, X_tem, active, g_res, r1_elapsed in remaining_subsets:
+        paper_auc, paper_ap, _ = PAPER_RESULTS[sub_name]
+        print(f"\n  > [{sub_name}] starting Round 2 FeatureWise search ...", flush=True)
+
+        try:
+            t_r2 = time.perf_counter()
+
+            if g_res["best_ap"] >= 1.0:
+                lam_ap = g_res["lam_ap"]
+                runs_ap = 0
+                print(f"      [{sub_name}/AP] skipped (already reached 1.0 in Round 1)", flush=True)
+            else:
+                lam_ap, _, runs_ap = greedy_lambda_search(
+                    data_raw, X_tem, y, DEFAULT_LAMBDAS, "ap", active,
+                    sub_name, "AP")
+
+            if g_res["best_roc"] >= 1.0:
+                lam_roc = g_res["lam_roc"]
+                runs_roc = 0
+                print(f"      [{sub_name}/ROC] skipped (already reached 1.0 in Round 1)", flush=True)
+            else:
+                lam_roc, _, runs_roc = greedy_lambda_search(
+                    data_raw, X_tem, y, DEFAULT_LAMBDAS, "auroc", active,
+                    sub_name, "ROC")
+
+            scores_ap, time_best_ap = timed_run(data_raw, X_tem, lam_ap)
+            scores_roc, time_best_roc = timed_run(data_raw, X_tem, lam_roc)
+            total_search_time = r1_elapsed + (time.perf_counter() - t_r2)
+            n_runs = g_res["n_runs"] + runs_ap + runs_roc + 2
+
+            metrics_ap = evaluate_predictions(y_true=y, scores=scores_ap, X_tem=X_tem)
+            metrics_roc = evaluate_predictions(y_true=y, scores=scores_roc, X_tem=X_tem)
+            best_ap, best_auc = metrics_ap["ap"], metrics_roc["auroc"]
+
+            df_out_ap, det_ap, mis_ap = save_subset_outliers(
+                sub_name, "AP", y, scores_ap, X_tem)
+            df_out_roc, det_roc, mis_roc = save_subset_outliers(
+                sub_name, "ROC", y, scores_roc, X_tem)
+
+            subset_results[sub_name] = {
+                "best_lam_ap": format_lambda_vector(lam_ap),
+                "best_ap": best_ap,
+                "best_lam_auc": format_lambda_vector(lam_roc),
+                "best_auc": best_auc,
+                "time_best_ap": time_best_ap,
+                "time_best_roc": time_best_roc,
+                "total_search_time": total_search_time,
+                "outlier_frames": [df_out_ap, df_out_roc],
+            }
+
+            print(f"  OK [{sub_name}] {len(active)} numerical attribute(s) tuned, {n_runs} total runs")
+            print(f"      Best AP  = {best_ap:.4f} (Paper: {paper_ap:.3f})  "
+                  f"| Best ROC = {best_auc:.4f} (Paper: {paper_auc:.3f})  "
+                  f"| search {total_search_time:.2f}s")
+            print(f"      Outliers (AP):  {det_ap} detected, {mis_ap} missed | "
+                  f"(ROC): {det_roc} detected, {mis_roc} missed")
+
+        except Exception as exc:
+            print(f"  FAILED [{sub_name}] in Round 2: {type(exc).__name__}: {exc}")
+            subset_results[sub_name] = {
+                "best_lam_ap": "-",
+                "best_ap": float("nan"),
+                "best_lam_auc": "-",
+                "best_auc": float("nan"),
+                "time_best_ap": float("nan"),
+                "time_best_roc": float("nan"),
+                "total_search_time": float("nan"),
+                "outlier_frames": [],
+            }
+
+    # ----------------------------------------------------------------------
+    # assemble Table 1, Table 2, and Outlier frames in canonical order
+    # ----------------------------------------------------------------------
     table1_rows = []
     table2_rows = []
-    selected_subsets = set(dataset_names)
+    outlier_frames = []
 
     for sub_name in PAPER_RESULTS:
         paper_auc, paper_ap, paper_time = PAPER_RESULTS[sub_name]
@@ -288,85 +567,27 @@ def run_featurewise_pipeline(dataset_names: list[str]) -> None:
             })
             continue
 
-        print(f"\n  > [{sub_name}] loading data ...", flush=True)
-
-        try:
-            # ---- data ------------------------------------------------------
-            _, y, X_tem = load_subset(sub_name, validate=False)
-            mat_file = SUBSET_REGISTRY[sub_name]["mat_file"]
-            mat_path = PROJECT_ROOT / "baseline" / "datasets" / mat_file
-            data_raw = scipy.io.loadmat(str(mat_path))["trandata"][:, :-1].astype(float)
-            active = active_attributes(data_raw)
-
-            if active.size == 0:
-                # lambda cannot change anything on this subset -> single run
-                lam_vec = np.ones(data_raw.shape[1], dtype=float)
-                scores, elapsed = timed_run(data_raw, X_tem, lam_vec)
-                metrics = evaluate_predictions(y_true=y, scores=scores, X_tem=X_tem)
-                best_ap, best_auc = metrics["ap"], metrics["auroc"]
-                best_lam_ap = best_lam_auc = "-"
-                time_best_ap = time_best_roc = elapsed
-                total_search_time = elapsed
-                n_runs = 1
-                note = "lambda-independent (no numerical attribute)"
-            else:
-                # ---- coordinate search from the neutral all-ones vector ----
-                t_search = time.perf_counter()
-                lam_ap, val_ap, runs_ap = greedy_lambda_search(
-                    data_raw, X_tem, y, DEFAULT_LAMBDAS, "ap", active,
-                    sub_name, "AP")
-                lam_roc, val_roc, runs_roc = greedy_lambda_search(
-                    data_raw, X_tem, y, DEFAULT_LAMBDAS, "auroc", active,
-                    sub_name, "ROC")
-
-                # ---- (3) final timed executions with the two optimal vectors --
-                scores_ap, time_best_ap = timed_run(data_raw, X_tem, lam_ap)
-                scores_roc, time_best_roc = timed_run(data_raw, X_tem, lam_roc)
-
-                total_search_time = time.perf_counter() - t_search
-                n_runs = runs_ap + runs_roc + 2
-
-                metrics_ap = evaluate_predictions(y_true=y, scores=scores_ap, X_tem=X_tem)
-                metrics_roc = evaluate_predictions(y_true=y, scores=scores_roc, X_tem=X_tem)
-                best_ap, best_auc = metrics_ap["ap"], metrics_roc["auroc"]
-                best_lam_ap = format_lambda_vector(lam_ap)
-                best_lam_auc = format_lambda_vector(lam_roc)
-                note = (f"{len(active)} numerical attribute(s) tuned from lambda=1, "
-                        f"{n_runs} runs")
-
-            print(f"  OK [{sub_name}] {note}")
-            print(f"      Best AP  = {best_ap:.4f} (Paper: {paper_ap:.3f})  "
-                  f"| Best ROC = {best_auc:.4f} (Paper: {paper_auc:.3f})  "
-                  f"| search {total_search_time:.2f}s")
-
-        except Exception as exc:                                   # keep going
-            print(f"  FAILED [{sub_name}]: {type(exc).__name__}: {exc}")
-            best_ap = best_auc = float("nan")
-            best_lam_ap = best_lam_auc = "-"
-            time_best_ap = time_best_roc = total_search_time = float("nan")
-
-        # ---- Table 1: performance ------------------------------------------
+        res = subset_results[sub_name]
         table1_rows.append({
             "Subset": sub_name,
-            "Best_Lambda_AP": str(best_lam_ap),
-            "Best_AP": float(best_ap),
+            "Best_Lambda_AP": str(res["best_lam_ap"]),
+            "Best_AP": float(res["best_ap"]),
             "Paper_AP": float(paper_ap),
-            "Best_Lambda_ROC": str(best_lam_auc),
-            "Best_ROC_AUC": float(best_auc),
+            "Best_Lambda_ROC": str(res["best_lam_auc"]),
+            "Best_ROC_AUC": float(res["best_auc"]),
             "Paper_ROC_AUC": float(paper_auc),
         })
-
-        # ---- Table 2: running time -----------------------------------------
         table2_rows.append({
             "Subset": sub_name,
-            "Time_Best_AP_sec": float(time_best_ap),
-            "Time_Best_ROC_sec": float(time_best_roc),
-            "Total_Search_Time_sec": float(total_search_time),
+            "Time_Best_AP_sec": float(res["time_best_ap"]),
+            "Time_Best_ROC_sec": float(res["time_best_roc"]),
+            "Total_Search_Time_sec": float(res["total_search_time"]),
             "Paper_Time_sec": float(paper_time),
         })
+        outlier_frames.extend(res["outlier_frames"])
 
     # ----------------------------------------------------------------------
-    # tables + Average row
+    # tables + Average row + Outliers Summary
     # ----------------------------------------------------------------------
     df_table1 = pd.DataFrame(table1_rows)
     df_table2 = pd.DataFrame(table2_rows)
@@ -394,6 +615,7 @@ def run_featurewise_pipeline(dataset_names: list[str]) -> None:
     output_suffix = "_".join(dataset_names)
     table1_csv_path = BASE_RESULTS_DIR / f"Table1_Performance_Comparison_{output_suffix}.csv"
     table2_csv_path = BASE_RESULTS_DIR / f"Table2_RunningTime_Comparison_{output_suffix}.csv"
+    outliers_summary_path = BASE_RESULTS_DIR / f"Outliers_Summary_{output_suffix}.csv"
 
     df_table1_export = df_table1_final.copy()
     for col in ["Best_AP", "Paper_AP", "Best_ROC_AUC", "Paper_ROC_AUC"]:
@@ -409,6 +631,15 @@ def run_featurewise_pipeline(dataset_names: list[str]) -> None:
     df_table1_export.to_csv(table1_csv_path, index=False, na_rep="")
     df_table2_export.to_csv(table2_csv_path, index=False, na_rep="")
 
+    if outlier_frames:
+        df_outliers_summary = pd.concat(outlier_frames, ignore_index=True)
+    else:
+        df_outliers_summary = pd.DataFrame(
+            columns=["Subset", "Metric", "Status", "dataset_row_index",
+                     "anomaly_score", "score_rank", "true_label"]
+        )
+    df_outliers_summary.to_csv(outliers_summary_path, index=False)
+
     # ---- console report (lambda vectors shortened for readability) ---------
     shown_t1 = df_table1_export.copy()
     for col in ["Best_Lambda_AP", "Best_Lambda_ROC"]:
@@ -417,7 +648,7 @@ def run_featurewise_pipeline(dataset_names: list[str]) -> None:
                 [float(x) for x in v.strip("[]").split(",")], max_items=8))
 
     print("\n" + "=" * 95)
-    print("TABLE 1: PERFORMANCE COMPARISON (3WNCROD+ FeatureWise)")
+    print("TABLE 1: PERFORMANCE COMPARISON (3WNCROD+ FeatureWise 1.1)")
     print("=" * 95)
     print(shown_t1.to_string(index=False))
 
@@ -427,8 +658,10 @@ def run_featurewise_pipeline(dataset_names: list[str]) -> None:
     print(df_table2_export.to_string(index=False))
 
     print("\n" + "=" * 95)
-    print("FeatureWise run completed.")
+    print("FeatureWise 1.1 run completed.")
     print(f"Tables saved to:\n  - {table1_csv_path}\n  - {table2_csv_path}")
+    print(f"Outliers summary saved to:\n  - {outliers_summary_path}")
+    print(f"Per-subset outlier files saved under:\n  - {OUTLIERS_DIR}")
     print("   (the CSV files hold the complete lambda vector of every subset;")
     print("    the console print above shortens it to the first 8 values)")
     print("=" * 95)
@@ -436,7 +669,7 @@ def run_featurewise_pipeline(dataset_names: list[str]) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Run the FeatureWise lambda search on selected benchmark subsets."
+        description="Run the FeatureWise 1.1 lambda search and export detected/missed outliers."
     )
     parser.add_argument(
         "datasets",
