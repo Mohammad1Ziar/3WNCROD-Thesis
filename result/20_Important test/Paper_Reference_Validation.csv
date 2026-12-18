@@ -1,0 +1,2 @@
+﻿Metric,Analysis,M,N,Expected_Tau_F_From_Paper,Reproduced_Tau_F,Expected_Critical_F_From_Paper,Reproduced_Critical_F,Expected_CD_From_Paper,Reproduced_CD,Tau_F_Absolute_Error,CD_Absolute_Error
+ROC-AUC,Paper_Reference_14_Methods,14,30,10.0433,19.523553689603638,1.7462,1.7461721639835193,3.6227,3.6223211752220505,9.480253689603638,0.00037882477794948244

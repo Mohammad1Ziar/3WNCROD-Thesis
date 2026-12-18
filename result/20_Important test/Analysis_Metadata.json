@@ -1,0 +1,43 @@
+{
+  "generated_at_local": "2026-12-18T22:47:15.817012+03:30",
+  "alpha": 0.05,
+  "new_method": "3WNCROD_FeatureWise",
+  "number_of_datasets": 30,
+  "paper_methods": [
+    "DIS",
+    "RMF",
+    "GrC",
+    "ITB",
+    "BD",
+    "ODGrCR",
+    "VOS",
+    "POD",
+    "WNINOD",
+    "MIX",
+    "WFRDA",
+    "AE",
+    "VAE",
+    "3WNCROD"
+  ],
+  "source_files": {
+    "paper_markdown": "D:\\9.Main-Win-env\\1.Thesis-Env\\3WNCROD-Thesis\\baseline\\papers\\0.13. 3wncrod.md",
+    "featurewise_results": "D:\\9.Main-Win-env\\1.Thesis-Env\\3WNCROD-Thesis\\result\\3_FeatureWise\\Table1_Performance_Comparison_A1_A2_A3_C1_C2_C3_G1_G2_G3_H1_H2_H3_L1_L2_L3_MA1_MA2_MA3_M1_M2_M3_MU1_MU2_MU3_TH1_TH2_TH3_W1_W2_W3.csv"
+  },
+  "paper_reference_expected": {
+    "tau_f": 10.0433,
+    "critical_f": 1.7462,
+    "cd": 3.6227,
+    "m": 14,
+    "n": 30
+  },
+  "software": {
+    "python": "3.10.7 (tags/v3.10.7:6cc6b13, Sep  5 2022, 14:08:36) [MSC v.1933 64 bit (AMD64)]",
+    "platform": "Windows-10-10.0.19045-SP0",
+    "numpy": "2.2.6",
+    "pandas": "2.3.3",
+    "scipy": "1.15.3",
+    "matplotlib": "3.10.9"
+  },
+  "friedman_convention": "chi-square from scipy.stats.friedmanchisquare; tau_F = chi-square/(M-1); df1=M-1; df2=(M-1)(N-1); tie-corrected; higher metric is better",
+  "nemenyi_convention": "average ranks within each subset, rank 1=best; CD=q_alpha*sqrt(M(M+1)/(6N)); q_alpha=studentized_range.ppf(1-alpha,M,inf)/sqrt(2)"
+}
