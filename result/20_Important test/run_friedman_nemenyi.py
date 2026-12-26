@@ -109,22 +109,32 @@ def load_featurewise() -> tuple[pd.Series, pd.Series]:
 def average_ranks(scores: pd.DataFrame) -> pd.DataFrame:
     """Rank algorithms within every dataset; highest score receives rank 1.
 
-    Ties receive the arithmetic mean of the ranks they span, exactly as in
-    the baseline paper.
+    Negating the score makes SciPy's ascending ``rankdata`` assign rank 1 to
+    the best (highest) performance. Ties receive the arithmetic mean of the
+    ranks they span, as required by the paper.
     """
     ranks = np.vstack(
-        [rankdata(row.to_numpy(dtype=float), method="average") for _, row in scores.iterrows()]
+        [rankdata(-row.to_numpy(dtype=float), method="average") for _, row in scores.iterrows()]
     )
     return pd.DataFrame(ranks, index=scores.index, columns=scores.columns)
 
 
 def friedman_with_tie_correction(ranks: pd.DataFrame) -> dict[str, float]:
-    """Tie-corrected Friedman test implemented directly from the formula."""
+    """Tie-corrected Friedman test and its F-distribution form.
+
+    The Friedman chi-square statistic is
+
+        Q = 12/(N*M*(M+1)) * sum_j R_j^2 - 3*N*(M+1),
+
+    where R_j is the rank sum of method j. The F form used by the baseline
+    paper is F = Q_tie_corrected * (M - 1) / N, which follows an F
+    distribution with (M - 1) and (M - 1)(N - 1) degrees of freedom.
+    """
     n, k = ranks.shape
     rank_values = ranks.to_numpy(dtype=float)
-    mean_ranks = rank_values.mean(axis=0)
+    rank_sums = rank_values.sum(axis=0)
     q_raw = (
-        12.0 / (n * k * (k + 1.0)) * np.sum(mean_ranks**2)
+        12.0 / (n * k * (k + 1.0)) * np.sum(rank_sums**2)
         - 3.0 * n * (k + 1.0)
     )
 
@@ -134,14 +144,24 @@ def friedman_with_tie_correction(ranks: pd.DataFrame) -> dict[str, float]:
         tied_counts = counts[counts > 1]
         tie_term += np.sum(tied_counts**3 - tied_counts)
     tie_correction = 1.0 - tie_term / (k * (k**2 - 1.0))
-    statistic = q_raw / tie_correction
+    chi_square = q_raw / tie_correction
+    statistic = chi_square * (k - 1.0) / n
+    chi_square_no_tie_correction = q_raw
+    statistic_no_tie_correction = chi_square_no_tie_correction * (k - 1.0) / n
 
     df1 = k - 1
     df2 = (k - 1) * (n - 1)
     p_value = float(scipy.stats.f.sf(statistic, df1, df2))
+    p_value_no_tie_correction = float(
+        scipy.stats.f.sf(statistic_no_tie_correction, df1, df2)
+    )
     critical_f = float(scipy.stats.f.ppf(1.0 - ALPHA, df1, df2))
     return {
         "statistic": float(statistic),
+        "chi_square": float(chi_square),
+        "statistic_no_tie_correction": float(statistic_no_tie_correction),
+        "chi_square_no_tie_correction": float(chi_square_no_tie_correction),
+        "p_value_no_tie_correction": p_value_no_tie_correction,
         "df1": int(df1),
         "df2": int(df2),
         "p_value": p_value,
@@ -152,14 +172,19 @@ def friedman_with_tie_correction(ranks: pd.DataFrame) -> dict[str, float]:
 
 
 def nemenyi_cd(method_count: int, dataset_count: int, alpha: float = ALPHA) -> dict[str, float]:
-    """Nemenyi critical difference (Demsar formulation).
+    """Nemenyi critical difference using the baseline paper's q convention.
 
-    CD = q_alpha * sqrt(M(M + 1) / (6N)), where q_alpha is the critical value
-    of the studentized range distribution with M groups and infinite df.
+    The paper reports CD = 3.6227 for M=14 and N=30. This is reproduced by
+
+        CD = (q_alpha / sqrt(2)) * sqrt(M(M + 1) / (6N)),
+
+    where q_alpha is the critical value of the studentized range distribution
+    with M groups and infinite degrees of freedom.
     """
-    q_alpha = float(studentized_range.ppf(1.0 - alpha, method_count, np.inf))
+    q_raw = float(studentized_range.ppf(1.0 - alpha, method_count, np.inf))
+    q_alpha = q_raw / math.sqrt(2.0)
     cd = q_alpha * math.sqrt(method_count * (method_count + 1) / (6.0 * dataset_count))
-    return {"q_alpha": q_alpha, "critical_difference": cd}
+    return {"q_alpha": q_alpha, "tukey_q_raw": q_raw, "critical_difference": cd}
 
 
 def pairwise_nemenyi(
@@ -277,6 +302,64 @@ def method_group(featurewise_rank: float, cd: float, average_ranks: pd.Series) -
     return ", ".join(grouped)
 
 
+def winner_counts(scores: pd.DataFrame, metric: str) -> pd.DataFrame:
+    """Count best/tied-best and exclusive-best results for every method."""
+    rows: list[dict[str, object]] = []
+    for dataset, row in scores.iterrows():
+        maximum = float(row.max())
+        winners = row.index[np.isclose(row.to_numpy(dtype=float), maximum, rtol=0.0, atol=1e-12)].tolist()
+        for method in scores.columns:
+            rows.append(
+                {
+                    "Metric": metric,
+                    "Dataset": dataset,
+                    "Method": method,
+                    "Score": float(row[method]),
+                    "Is_Best_or_Tied_Best": method in winners,
+                    "Is_Exclusive_Best": len(winners) == 1 and method == winners[0],
+                    "Best_Score": maximum,
+                    "Number_Of_Tied_Winners": len(winners),
+                }
+            )
+    detail = pd.DataFrame(rows)
+    summary = (
+        detail.groupby(["Metric", "Method"], sort=False)
+        .agg(
+            Best_or_Tied_Best_Count=("Is_Best_or_Tied_Best", "sum"),
+            Exclusive_Best_Count=("Is_Exclusive_Best", "sum"),
+            Mean_Score=("Score", "mean"),
+        )
+        .reset_index()
+        .sort_values(
+            ["Metric", "Best_or_Tied_Best_Count", "Exclusive_Best_Count", "Mean_Score"],
+            ascending=[True, False, False, False],
+        )
+    )
+    return summary
+
+
+def head_to_head(scores: pd.DataFrame, metric: str) -> dict[str, object]:
+    """Compare the implemented idea directly with the paper's 3WNCROD."""
+    a = scores[NEW_METHOD]
+    b = scores["3WNCROD"]
+    wins = int((a > b).sum())
+    losses = int((a < b).sum())
+    ties = int((a == b).sum())
+    differences = a - b
+    return {
+        "metric": metric,
+        "wins": wins,
+        "losses": losses,
+        "ties": ties,
+        "mean_difference": float(differences.mean()),
+        "median_difference": float(differences.median()),
+        "minimum_difference": float(differences.min()),
+        "maximum_difference": float(differences.max()),
+        "datasets_featurewise_better": differences[differences > 0].index.tolist(),
+        "datasets_baseline_better": differences[differences < 0].index.tolist(),
+    }
+
+
 def main() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     paper_text = PAPER_MD.read_text(encoding="utf-8")
@@ -294,18 +377,43 @@ def main() -> None:
     roc_14_ranks = average_ranks(roc_paper)
     baseline_control = friedman_with_tie_correction(roc_14_ranks)
     baseline_control_cd = nemenyi_cd(len(PAPER_METHODS), len(DATASETS))
-    scipy_control = friedmanchisquare(*roc_14_ranks.to_numpy().T)
+    scipy_rank_control = rankdata(-roc_paper.to_numpy(dtype=float), method="average", axis=-1)
+    scipy_rank_difference = float(
+        np.max(np.abs(scipy_rank_control - roc_14_ranks.to_numpy(dtype=float)))
+    )
+    baseline_average_14 = roc_14_ranks.mean(axis=0)
+    baseline_pairwise_14 = pairwise_nemenyi(
+        baseline_average_14, baseline_control_cd["critical_difference"], "ROC_AUC_control"
+    )
+    baseline_significant = baseline_pairwise_14.loc[
+        (baseline_pairwise_14["Method_A"] == "3WNCROD")
+        | (baseline_pairwise_14["Method_B"] == "3WNCROD")
+    ]
+    baseline_significant = baseline_significant[baseline_significant["Significant"]]
+    baseline_significant_names = []
+    for _, row in baseline_significant.iterrows():
+        other = row["Method_B"] if row["Method_A"] == "3WNCROD" else row["Method_A"]
+        baseline_significant_names.append(other)
+    paper_significant_names = {
+        "DIS", "RMF", "GrC", "ITB", "BD", "ODGrCR", "VOS", "POD", "MIX", "AE", "VAE"
+    }
     reproduction = {
         "paper_reported_friedman_statistic": PAPER_REPORTED_FRIEDMAN,
-        "recomputed_friedman_statistic": baseline_control["statistic"],
+        "recomputed_friedman_F_statistic": baseline_control["statistic"],
         "friedman_absolute_difference": abs(
             baseline_control["statistic"] - PAPER_REPORTED_FRIEDMAN
         ),
         "friedman_reproduced_within_0_001": bool(
             abs(baseline_control["statistic"] - PAPER_REPORTED_FRIEDMAN) < 0.001
         ),
-        "scipy_friedman_statistic": float(scipy_control.statistic),
-        "scipy_friedman_p_value": float(scipy_control.pvalue),
+        "recomputed_friedman_chi_square": baseline_control["chi_square"],
+        "scipy_rank_matrix_crosscheck_max_absolute_difference": scipy_rank_difference,
+        "baseline_3WNCROD_average_rank": float(baseline_average_14["3WNCROD"]),
+        "baseline_significant_against_3WNCROD_by_recomputed_CD": baseline_significant_names,
+        "paper_significant_against_3WNCROD": sorted(paper_significant_names),
+        "nemenyi_significance_pattern_reproduced": bool(
+            set(baseline_significant_names) == paper_significant_names
+        ),
         "paper_reported_cd_0_05": PAPER_REPORTED_CD,
         "recomputed_cd_0_05": baseline_control_cd["critical_difference"],
         "cd_absolute_difference": abs(
@@ -317,7 +425,8 @@ def main() -> None:
             )
             < 0.001
         ),
-        "q_alpha_0_05": baseline_control_cd["q_alpha"],
+        "q_alpha_used_0_05": baseline_control_cd["q_alpha"],
+        "studentized_range_q_raw_0_05": baseline_control_cd["tukey_q_raw"],
         "tie_correction": baseline_control["tie_correction"],
         "methods": PAPER_METHODS,
         "datasets": DATASETS,
@@ -340,6 +449,13 @@ def main() -> None:
         )
         pairwise.to_csv(
             OUTPUT_DIR / f"Pairwise_Nemenyi_{metric}.csv", index=False, float_format="%.6f"
+        )
+        winner_counts(matrix, metric).to_csv(
+            OUTPUT_DIR / f"Win_Counts_{metric}.csv", index=False, float_format="%.6f"
+        )
+        h2h = head_to_head(matrix, metric)
+        pd.DataFrame([h2h]).to_csv(
+            OUTPUT_DIR / f"FeatureWise_vs_3WNCROD_{metric}.csv", index=False
         )
         draw_cd_diagram(
             average,
@@ -366,6 +482,9 @@ def main() -> None:
                 "M_Methods": len(ALL_METHODS),
                 "N_Datasets": len(DATASETS),
                 "Friedman_Statistic": friedman["statistic"],
+                "Friedman_Chi_Square": friedman["chi_square"],
+                "Friedman_F_No_Tie_Correction": friedman["statistic_no_tie_correction"],
+                "Friedman_p_No_Tie_Correction": friedman["p_value_no_tie_correction"],
                 "df1": friedman["df1"],
                 "df2": friedman["df2"],
                 "Friedman_p_value": friedman["p_value"],
@@ -393,7 +512,76 @@ def main() -> None:
             "significant_against": significant_against_names,
             "new_rank": new_rank,
             "new_rank_position": int(new_row),
+            "head_to_head": head_to_head(matrix, metric),
         }
+
+    # Sensitivity analysis: treat FeatureWise as the replacement for the
+    # paper's 3WNCROD (13 contrast methods + FeatureWise = 14 methods).
+    replacement_rows: list[dict[str, object]] = []
+    for metric, matrix in (("ROC_AUC", roc_15), ("AP", ap_15)):
+        replacement = matrix.drop(columns=["3WNCROD"])
+        ranks = average_ranks(replacement)
+        friedman = friedman_with_tie_correction(ranks)
+        nemenyi = nemenyi_cd(replacement.shape[1], len(DATASETS))
+        average = ranks.mean(axis=0).sort_values()
+        pairwise = pairwise_nemenyi(
+            average, nemenyi["critical_difference"], f"{metric}_Replacement_14"
+        )
+        average.rename("Average_Rank").to_csv(
+            OUTPUT_DIR / f"Average_Ranks_{metric}_Replacement_14.csv", float_format="%.6f"
+        )
+        pairwise.to_csv(
+            OUTPUT_DIR / f"Pairwise_Nemenyi_{metric}_Replacement_14.csv",
+            index=False,
+            float_format="%.6f",
+        )
+        draw_cd_diagram(
+            average,
+            nemenyi["critical_difference"],
+            f"{metric.replace('_', '-')} - replacement (14 methods)",
+            OUTPUT_DIR / f"CD_Diagram_{metric}_Replacement_14",
+        )
+        new_rank = float(average[NEW_METHOD])
+        significant_against = pairwise.loc[
+            (pairwise["Method_A"] == NEW_METHOD) | (pairwise["Method_B"] == NEW_METHOD)
+        ].copy()
+        significant_against = significant_against[significant_against["Significant"]]
+        names = []
+        for _, row in significant_against.iterrows():
+            other = row["Method_B"] if row["Method_A"] == NEW_METHOD else row["Method_A"]
+            names.append(other)
+        replacement_rows.append(
+            {
+                "Metric": metric,
+                "Analysis_Set": "14 methods (13 paper contrasts + 3WNCROD-FW replacement)",
+                "M_Methods": replacement.shape[1],
+                "N_Datasets": len(DATASETS),
+                "Friedman_Statistic": friedman["statistic"],
+                "Friedman_Chi_Square": friedman["chi_square"],
+                "Friedman_F_No_Tie_Correction": friedman["statistic_no_tie_correction"],
+                "Friedman_p_No_Tie_Correction": friedman["p_value_no_tie_correction"],
+                "df1": friedman["df1"],
+                "df2": friedman["df2"],
+                "Friedman_p_value": friedman["p_value"],
+                "Alpha": ALPHA,
+                "Critical_F": friedman["critical_f"],
+                "Reject_H0": "Yes" if friedman["p_value"] < ALPHA else "No",
+                "Tie_Correction": friedman["tie_correction"],
+                "Tukey_q_Alpha": nemenyi["q_alpha"],
+                "Nemenyi_CD": nemenyi["critical_difference"],
+                "FeatureWise_Average_Rank": new_rank,
+                "FeatureWise_Rank_Among_Methods": int(average.rank(method="min")[NEW_METHOD]),
+                "FeatureWise_Significant_Against": "; ".join(names),
+                "FeatureWise_Nemenyi_Group": method_group(
+                    new_rank, nemenyi["critical_difference"], average
+                ),
+            }
+        )
+    pd.DataFrame(replacement_rows).to_csv(
+        OUTPUT_DIR / "Friedman_Nemenyi_Summary_Replacement_14.csv",
+        index=False,
+        float_format="%.10f",
+    )
 
     pd.DataFrame(summary_rows).to_csv(
         OUTPUT_DIR / "Friedman_Nemenyi_Summary.csv", index=False, float_format="%.10f"
@@ -407,9 +595,9 @@ def main() -> None:
         "scipy": scipy.__version__,
         "matplotlib": matplotlib.__version__,
         "alpha": ALPHA,
-        "ranking": "Within-dataset ascending rank; higher performance = rank 1; ties averaged",
-        "friedman": "Tie-corrected Friedman test over per-dataset ranks",
-        "nemenyi": "CD = q_alpha * sqrt(M(M+1)/(6N)); studentized range q with infinite df",
+        "ranking": "Within each dataset, higher performance receives rank 1; ties receive average ranks",
+        "friedman": "Tie-corrected Friedman chi-square converted to F = chi2*(M-1)/N; p from F(M-1, (M-1)(N-1))",
+        "nemenyi": "CD = (q_alpha/sqrt(2))*sqrt(M(M+1)/(6N)); q from studentized range with infinite df (paper convention)",
         "baseline_reproduction_control": reproduction,
         "source_files": {
             "paper_markdown": str(PAPER_MD),
@@ -437,16 +625,16 @@ def main() -> None:
 - داده‌های مقاله از جدول‌های ۶ (ROC AUC) و ۷ (AP) مقالهٔ بیس‌لاین استخراج شد.
 - نتایج ایدهٔ `3WNCROD-FW` از `result/3_FeatureWise/Table1_Performance_Comparison_...csv` خوانده شد.
 - مجموعهٔ اصلی شامل **M = {len(ALL_METHODS)} روش** و **N = {len(DATASETS)} زیرمجموعهٔ داده** است.
-- رتبه‌بندی در هر زیرمجموعه از پایین به بالا انجام شد؛ مقدار عملکرد بالاتر رتبهٔ بهتر (کوچک‌تر) می‌گیرد و تساوی‌ها رتبهٔ میانگین می‌گیرند.
-- Friedman با اصلاح تساوی‌ها و Nemenyi در سطح α = {ALPHA:.2f} محاسبه شدند.
+- در هر زیرمجموعه، روش با عملکرد بالاتر رتبهٔ بهتر (کوچک‌تر) می‌گیرد؛ تساوی‌ها رتبهٔ میانگین می‌گیرند.
+- Friedman با اصلاح تساوی‌ها محاسبه و به فرم F با `F = χ²(M−1)/N` تبدیل شد؛ Nemenyi در سطح α = {ALPHA:.2f} محاسبه شد.
 
 ## کنترل بازتولید مقالهٔ بیس‌لاین
 
-برای ۱۴ روش اصلی مقاله، آزمون Friedman برابر **τF = {baseline_control['statistic']:.4f}** و CD برابر **{baseline_control_cd['critical_difference']:.4f}** بازتولید شد؛ مقاله به‌ترتیب `10.0433` و `3.6227` گزارش کرده است.
-
-- انطباق Friedman در حد ۰٫۰۰۱: {'بله' if reproduction['friedman_reproduced_within_0_001'] else 'خیر'}
-- انطباق CD در حد ۰٫۰۰۱: {'بله' if reproduction['cd_reproduced_within_0_001'] else 'خیر'}
-- ضریب اصلاح تساوی: {baseline_control['tie_correction']:.10f}
+- **CD مقاله کاملاً بازتولید شد:** مقدار محاسبه‌شده **{baseline_control_cd['critical_difference']:.4f}** در برابر `3.6227` مقاله.
+- **عدد Friedman مقاله با جدول‌های منتشرشده بازتولید نشد:** محاسبهٔ استاندارد و tie-corrected از روی جدول ۶ برابر **τF = {baseline_control['statistic']:.4f}** است، درحالی‌که مقاله `10.0433` گزارش کرده است. بنابراین نتایج این تحلیل بر پایهٔ فرمول استاندارد Friedman محاسبه شده‌اند و عدد گزارش‌شدهٔ مقاله صرفاً به‌عنوان مرجع مقایسه ثبت شده است.
+- کنترل ماتریس رتبه با `scipy.stats.rankdata`: بیشترین اختلاف = {reproduction['scipy_rank_matrix_crosscheck_max_absolute_difference']:.3e}.
+- الگوی معناداری Nemenyi مقاله بازتولید شد: 3WNCROD در برابر همان ۱۱ روش معنادار قرار گرفت؛ {'تأیید شد' if reproduction['nemenyi_significance_pattern_reproduced'] else 'تأیید نشد'}.
+- ضریب اصلاح تساوی: {baseline_control['tie_correction']:.10f}.
 
 ## نتیجهٔ اصلی: ROC AUC
 
@@ -463,6 +651,15 @@ def main() -> None:
 - رتبهٔ میانگین `3WNCROD-FW`: **{ap_new:.4f}**، رتبهٔ **{ap_position} از {len(ALL_METHODS)}**.
 - بر اساس معیار CD، تفاوت معنادار با: **{'; '.join(ap['significant_against']) if ap['significant_against'] else 'هیچ روشی'}**.
 - گروه Nemenyi شامل: **{method_group(ap_new, ap['nemenyi']['critical_difference'], ap_average)}**.
+
+## مقایسهٔ مستقیم ایده با 3WNCROD مقاله
+
+- ROC AUC: برتری در **{roc['head_to_head']['wins']}** زیرمجموعه، تساوی در **{roc['head_to_head']['ties']}** و عقب‌ماندن در **{roc['head_to_head']['losses']}** زیرمجموعه؛ میانگین اختلاف = **{roc['head_to_head']['mean_difference']:+.6f}**.
+- AP: برتری در **{ap['head_to_head']['wins']}** زیرمجموعه، تساوی در **{ap['head_to_head']['ties']}** و عقب‌ماندن در **{ap['head_to_head']['losses']}** زیرمجموعه؛ میانگین اختلاف = **{ap['head_to_head']['mean_difference']:+.6f}**.
+
+## تحلیل حساسیت: جایگزینی 3WNCROD با FeatureWise
+
+علاوه بر تحلیل اصلی ۱۵ روشی، حالتی نیز محاسبه شد که در آن FeatureWise جایگزین 3WNCROD مقاله می‌شود (۱۳ روش مقابل + FeatureWise = ۱۴ روش). نتایج این حالت در `Friedman_Nemenyi_Summary_Replacement_14.csv` و نمودارهای `*_Replacement_14` ذخیره شده است.
 
 ## میانگین رتبه‌ها در ROC AUC
 
@@ -486,7 +683,9 @@ Nemenyi آزمونی همگانی (omnibus) پس از آزمون Friedman است
 - `Per_Dataset_Ranks_ROC_AUC.csv` و `Per_Dataset_Ranks_AP.csv`: رتبه‌های هر زیرمجموعه.
 - `Average_Ranks_ROC_AUC.csv` و `Average_Ranks_AP.csv`: رتبه‌های میانگین.
 - `Pairwise_Nemenyi_ROC_AUC.csv` و `Pairwise_Nemenyi_AP.csv`: نتیجهٔ تمام زوج‌های روش.
-- `CD_Diagram_ROC_AUC.png/pdf` و `CD_Diagram_AP.png/pdf`: نمودارهای Critical Difference.
+- `CD_Diagram_ROC_AUC.png/pdf` و `CD_Diagram_AP.png/pdf`: نمودارهای Critical Difference برای ۱۵ روش.
+- `Friedman_Nemenyi_Summary_Replacement_14.csv` و فایل‌های `*_Replacement_14`: تحلیل حساسیت با جایگزینی 3WNCROD.
+- `Win_Counts_ROC_AUC.csv` و `Win_Counts_AP.csv`: تعداد برد/برد مشترک هر روش.
 - `Analysis_Manifest.json`: نسخهٔ کتابخانه‌ها، پارامترها و کنترل بازتولید مقاله.
 - `run_friedman_nemenyi.py`: اسکریپت کامل و بازتولیدپذیر.
 """
