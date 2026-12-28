@@ -1,9 +1,0 @@
-Method,Metric,Mean,Paper_Mean,Win,Tie,Loss,Wilcoxon_p_family
-Ones,AP,0.3547,0.4976,0,1,8,
-Ones,ROC,0.7731,0.8478,0,2,7,
-GlobalEns,AP,0.3977,0.4976,2,1,6,
-GlobalEns,ROC,0.7958,0.8478,1,2,6,
-MeanEns,AP,0.4129,0.4976,0,0,9,
-MeanEns,ROC,0.8061,0.8478,0,1,8,
-RankEns,AP,0.3370,0.4976,0,0,9,
-RankEns,ROC,0.7778,0.8478,0,1,8,
