@@ -1,0 +1,83 @@
+{
+  "scale_mode": "ratio_capped_inflation_gated_mad",
+  "tau": 3.0,
+  "c_max": 20.0,
+  "winsor_alpha": 0.05,
+  "robust_fallbacks": [
+    "mad",
+    "iqr",
+    "winsorized_std",
+    "zero"
+  ],
+  "lambda_grid": [
+    0.1,
+    0.2,
+    0.3,
+    0.4,
+    0.5,
+    0.6,
+    0.7,
+    0.8,
+    0.9,
+    1.0,
+    1.1,
+    1.2,
+    1.3,
+    1.4,
+    1.5,
+    1.6,
+    1.7,
+    1.8,
+    1.9,
+    2.0
+  ],
+  "nominal_subsets_single_lambda": {
+    "value": 1.0,
+    "subsets": [
+      "L1",
+      "L2",
+      "L3",
+      "M1",
+      "M2",
+      "M3"
+    ]
+  },
+  "early_stop": {
+    "threshold": 1.0,
+    "policy": "AP and ROC-AUC stop independently; each lambda is scored once and the shared sweep ends when both metrics stop or the grid ends"
+  },
+  "subsets": [
+    "A1",
+    "A2",
+    "A3",
+    "C1",
+    "C2",
+    "C3",
+    "G1",
+    "G2",
+    "G3",
+    "H1",
+    "H2",
+    "H3",
+    "L1",
+    "L2",
+    "L3",
+    "MA1",
+    "MA2",
+    "MA3",
+    "M1",
+    "M2",
+    "M3",
+    "MU1",
+    "MU2",
+    "MU3",
+    "TH1",
+    "TH2",
+    "TH3",
+    "W1",
+    "W2",
+    "W3"
+  ],
+  "output_directory": "D:\\9.Main-Win-env\\1.Thesis-Env\\3WNCROD-Thesis\\result\\14_Robust Radius6",
+  "charts_enabled": true
+}

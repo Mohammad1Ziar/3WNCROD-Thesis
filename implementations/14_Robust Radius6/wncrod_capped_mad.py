@@ -1,13 +1,19 @@
 # ---------------------------------------------------------------------------
-#  3WNCROD -- optimised feature-wise MNOF with R3 inflation-gated MAD radii
+#  3WNCROD -- optimised multiple neighborhood outlier factor (MNOF)
+#              with ratio-capped inflation-gated MAD neighbourhood radii
 #
-#  Combines:
-#    - R3 (11_Robust Radius3): Inflation-Gated MAD scale estimator
-#      (MAD -> IQR -> Winsorized std -> zero, gated by r_j = std_j / robust_j > tau)
-#    - Optimization3 (8_Optimization3): Feature-wise lambda_j vector kernel
-#      for Hybrid Memetic (pymoo DE/CMA-ES + Grid Coordinate Polish)
+#  X. Zhang, Z. Yuan, D. Miao, "Outlier Detection Using Three-Way
+#  Neighborhood Characteristic Regions and Corresponding Fusion Measurement",
+#  IEEE TKDE, 2023.  (Definitions 2-7, Eq. (3)-(11), Algorithm 1 and Algorithm 2)
+#
+#  Step 2 of 4.4_robust_radius_master_reference.md:
+#  For each numerical attribute j, compute the inflation ratio
+#  r_j = std_j / robust_j (where robust_j uses MAD -> IQR -> Winsorized std).
+#  If r_j > tau, use max(robust_j, std_j / c_max) so extreme inflation ratios
+#  (e.g. 3930x in CreditA) cannot collapse the column radius to near-zero,
+#  while preserving moderate-inflation gains (e.g. 15.5x in Annthyroid).
 # ---------------------------------------------------------------------------
-"""Vectorised feature-wise 3WNCROD with R3 inflation-gated MAD radii."""
+"""Vectorised 3WNCROD with ratio-capped inflation-gated MAD radii."""
 
 from __future__ import annotations
 
@@ -19,34 +25,33 @@ import numpy as np
 __all__ = [
     "MAD_NORMAL_CONSISTENCY_FACTOR",
     "IQR_NORMAL_CONSISTENCY_FACTOR",
-    "GateMode",
     "ScaleSource",
-    "AdaptiveScaleResult",
-    "compute_adaptive_scales",
-    "WNCROD_rr_opt",
+    "CappedAdaptiveScaleResult",
+    "compute_capped_adaptive_scales",
+    "WNCROD_capped_mad",
 ]
 
 MAD_NORMAL_CONSISTENCY_FACTOR: Final[float] = 1.482602218505602
 IQR_NORMAL_CONSISTENCY_FACTOR: Final[float] = 0.741303
-GateMode = Literal["gated", "shrinkage"]
 ScaleSource = Literal[
     "std",
     "gated_mad",
     "gated_iqr",
     "gated_winsorized_std",
-    "shrinkage",
+    "capped_std_floor",
     "zero",
 ]
 
 
 @dataclass(frozen=True)
-class AdaptiveScaleResult:
-    """Per-attribute adaptive scales and gating diagnostics."""
+class CappedAdaptiveScaleResult:
+    """Per-attribute ratio-capped adaptive scales and diagnostics."""
 
     scales: np.ndarray
     sources: tuple[ScaleSource, ...]
     inflation_ratios: np.ndarray
-    blend_weights: np.ndarray
+    effective_ratios: np.ndarray
+    capped_mask: np.ndarray
     numeric_mask: np.ndarray
 
 
@@ -66,13 +71,12 @@ def _validate_tau(tau: float) -> float:
     return value
 
 
-def _validate_gate_mode(gate_mode: str) -> GateMode:
-    """Validate and return the adaptive gating mode."""
-    if gate_mode not in ("gated", "shrinkage"):
-        raise ValueError(
-            f"gate_mode must be 'gated' or 'shrinkage'; got {gate_mode!r}"
-        )
-    return gate_mode  # type: ignore[return-value]
+def _validate_c_max(c_max: float) -> float:
+    """Validate and return the maximum allowed scale reduction factor c_max."""
+    value = float(c_max)
+    if not np.isfinite(value) or value <= 1.0:
+        raise ValueError(f"c_max must be finite and > 1.0; got {c_max!r}")
+    return value
 
 
 def _safe_mad_column_scale(column: np.ndarray, alpha: float) -> tuple[float, str]:
@@ -98,13 +102,20 @@ def _safe_mad_column_scale(column: np.ndarray, alpha: float) -> tuple[float, str
     return 0.0, "zero"
 
 
-def compute_adaptive_scales(
+def compute_capped_adaptive_scales(
     data: np.ndarray,
     tau: float = 3.0,
+    c_max: float = 20.0,
     alpha: float = 0.05,
-    gate_mode: GateMode = "gated",
-) -> AdaptiveScaleResult:
-    """Compute R3 inflation-gated adaptive scales for every numerical attribute."""
+) -> CappedAdaptiveScaleResult:
+    """Compute ratio-capped inflation-gated adaptive scales.
+
+    For each numerical column ``j`` (all entries <= 1):
+    - If ``r_j = std_j / robust_j > tau``:
+      ``scale_j = max(robust_j, std_j / c_max)``
+    - Otherwise:
+      ``scale_j = std_j``
+    """
     array = np.asarray(data)
     if array.ndim != 2:
         raise ValueError("data must be a 2-D (samples x attributes) array")
@@ -112,17 +123,16 @@ def compute_adaptive_scales(
         raise ValueError("data must have at least one attribute")
 
     tau_value = _validate_tau(tau)
+    c_max_value = _validate_c_max(c_max)
     alpha_value = _validate_alpha(alpha)
-    mode_value = _validate_gate_mode(gate_mode)
 
     m = array.shape[1]
     scales = np.zeros(m, dtype=np.float64)
     inflation_ratios = np.ones(m, dtype=np.float64)
-    blend_weights = np.zeros(m, dtype=np.float64)
+    effective_ratios = np.ones(m, dtype=np.float64)
+    capped_mask = np.zeros(m, dtype=bool)
     numeric_mask = np.all(array <= 1, axis=0)
     sources: list[ScaleSource] = []
-
-    log_tau = float(np.log(tau_value))
 
     for col_idx in np.flatnonzero(numeric_mask):
         column = np.asarray(array[:, col_idx], dtype=np.float64)
@@ -146,30 +156,28 @@ def compute_adaptive_scales(
         ratio = std_scale / robust_scale
         inflation_ratios[col_idx] = ratio
 
-        if mode_value == "gated":
-            if ratio > tau_value:
-                scales[col_idx] = robust_scale
-                blend_weights[col_idx] = 1.0
-                sources.append(f"gated_{robust_source}")  # type: ignore[arg-type]
+        if ratio > tau_value:
+            floor_scale = std_scale / c_max_value
+            if robust_scale < floor_scale:
+                scales[col_idx] = floor_scale
+                effective_ratios[col_idx] = c_max_value
+                capped_mask[col_idx] = True
+                sources.append("capped_std_floor")
             else:
-                scales[col_idx] = std_scale
-                blend_weights[col_idx] = 0.0
-                sources.append("std")
+                scales[col_idx] = robust_scale
+                effective_ratios[col_idx] = ratio
+                sources.append(f"gated_{robust_source}")  # type: ignore[arg-type]
         else:
-            weight = (
-                0.0
-                if ratio <= 1.0
-                else float(np.clip(np.log(ratio) / log_tau, 0.0, 1.0))
-            )
-            scales[col_idx] = (1.0 - weight) * std_scale + weight * robust_scale
-            blend_weights[col_idx] = weight
-            sources.append("shrinkage" if weight > 0.0 else "std")
+            scales[col_idx] = std_scale
+            effective_ratios[col_idx] = 1.0
+            sources.append("std")
 
-    return AdaptiveScaleResult(
+    return CappedAdaptiveScaleResult(
         scales=scales,
         sources=tuple(sources),
         inflation_ratios=inflation_ratios,
-        blend_weights=blend_weights,
+        effective_ratios=effective_ratios,
+        capped_mask=capped_mask,
         numeric_mask=numeric_mask,
     )
 
@@ -239,21 +247,21 @@ def _has_outside_neighbour_dense(x, out_vals, eps, block):
 
 
 # ---------------------------------------------------------------------------
-#  3WNCROD (Algorithm 1 + Algorithm 2) with feature-wise lambda & R3 scales
+#  3WNCROD (Algorithm 1 + Algorithm 2)
 # ---------------------------------------------------------------------------
-def WNCROD_rr_opt(
+def WNCROD_capped_mad(
     data: np.ndarray,
     X_tem: np.ndarray,
-    lammda_list,
+    lammda: float,
     block_size: int | None = None,
     sorted_kernel: bool = True,
     *,
     tau: float = 3.0,
+    c_max: float = 20.0,
     alpha: float = 0.05,
-    gate_mode: GateMode = "gated",
     precomputed_scales: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Multiple neighborhood outlier factor with feature-wise lambda and R3 scales."""
+    """Multiple neighborhood outlier factor with ratio-capped gated MAD radii."""
     data = np.asarray(data)
     if data.ndim != 2:
         raise ValueError("data must be a 2-D (samples x attributes) array")
@@ -262,25 +270,10 @@ def WNCROD_rr_opt(
         raise ValueError("data must have at least one attribute")
 
     tau_value = _validate_tau(tau)
+    c_max_value = _validate_c_max(c_max)
     alpha_value = _validate_alpha(alpha)
-    mode_value = _validate_gate_mode(gate_mode)
 
-    # -- 0. the feature-wise radius adjustment parameter --------------------
-    lam = np.asarray(lammda_list, dtype=float)
-    if lam.ndim == 0:
-        lam = np.full(m, float(lam))
-    else:
-        lam = lam.ravel()
-        if lam.size != m:
-            raise ValueError(
-                f"lammda_list must be a scalar or hold one value per attribute "
-                f"({m}), got {lam.size}"
-            )
-    if not np.all(lam > 0.0):
-        raise ValueError("every lambda must be strictly positive")
-    lam = np.ascontiguousarray(lam, dtype=np.float64)
-
-    # -- 1. the concept X ---------------------------------------------------
+    # -- 0. the concept X ---------------------------------------------------
     X_tem = np.asarray(X_tem)
     if X_tem.dtype == np.bool_:
         X_idx = np.flatnonzero(X_tem)
@@ -296,16 +289,16 @@ def WNCROD_rr_opt(
         raise ValueError("X_tem must hold unique object indices")
     C_idx = np.flatnonzero(~in_X)
 
-    # -- 2. radii (Eq. 8) and the NOM cut-offs (Eq. 11) ---------------------
+    # -- 1. radii (Eq. 8) and the NOM cut-offs (Eq. 11) ---------------------
     D1, D2, D3 = m / 3, m / 2, 0.9 * m
     delta = np.zeros(m)
     ID = np.all(data <= 1, axis=0)
     if precomputed_scales is None:
-        scales = compute_adaptive_scales(
+        scales = compute_capped_adaptive_scales(
             data,
             tau=tau_value,
+            c_max=c_max_value,
             alpha=alpha_value,
-            gate_mode=mode_value,
         ).scales
     else:
         scales = np.asarray(precomputed_scales, dtype=np.float64)
@@ -319,7 +312,7 @@ def WNCROD_rr_opt(
                 "precomputed_scales must contain finite non-negative values"
             )
     if ID.any():
-        delta[ID] = scales[ID] / lam[ID]
+        delta[ID] = scales[ID] / lammda
 
     om = np.arange(m + 1)
     s1, s2, s3 = om <= D1, om >= D2, om >= D3
@@ -327,7 +320,7 @@ def WNCROD_rr_opt(
     k2 = m - int(om[s2].min()) if s2.any() else None
     k3 = m - int(om[s3].min()) if s3.any() else None
 
-    # -- 3. attribute-major float64 working copies -------------------------
+    # -- 2. attribute-major float64 working copies -------------------------
     work = np.ascontiguousarray(data, dtype=np.float64)
     if sorted_kernel and not np.isfinite(work).all():
         raise ValueError(
@@ -342,7 +335,7 @@ def WNCROD_rr_opt(
         block_size = min(n_X, max(64, (1 << 21) // n_X))
     block_size = int(min(max(1, int(block_size)), n_X))
 
-    # -- 4. one pass per attribute (Algorithm 1) ----------------------------
+    # -- 3. one pass per attribute (Algorithm 1) ----------------------------
     POS = np.empty((m, n_X), dtype=bool)
     hit = np.empty((n_X, m), dtype=np.float64)
     if sorted_kernel:
@@ -366,13 +359,13 @@ def WNCROD_rr_opt(
         else:
             POS[j] = ~_has_outside_neighbour_dense(v, VC[j], eps, block_size)
 
-    # -- 5. three-way inner regions (Def. 2, 3, 4) --------------------------
+    # -- 4. three-way inner regions (Def. 2, 3, 4) --------------------------
     NIB = ~POS
     NEB = NIB.all(axis=0)
     NPB = NIB & ~NEB
     del NIB
 
-    # -- 6. blocked X x X pass: NOM (Eq. 9) and the Eq. (3) cardinalities ---
+    # -- 5. blocked X x X pass: NOM (Eq. 9) and the Eq. (3) cardinalities ---
     gemm_dt = np.float32 if n_X < (1 << 24) else np.float64
     NPB_f = np.ascontiguousarray(NPB.T, dtype=gemm_dt)
     POS_f = np.ascontiguousarray(POS.T, dtype=gemm_dt)
@@ -421,7 +414,7 @@ def WNCROD_rr_opt(
             np.copyto(fbuf[:b], a)
             pos_cnt[start:stop] = fbuf[:b] @ POS_f
 
-    # -- 7. weights (Eq. 10) and the fused factor (Eq. 4 -> Eq. 5) ----------
+    # -- 6. weights (Eq. 10) and the fused factor (Eq. 4 -> Eq. 5) ----------
     weight = 1 - np.sqrt(hit / n_X)
     ndf = neb_cnt[:, None] + pos_cnt + npb_cnt
     return np.mean((ndf / n_X) * weight, axis=1)
