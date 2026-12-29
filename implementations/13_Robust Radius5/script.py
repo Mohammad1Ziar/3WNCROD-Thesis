@@ -1,0 +1,2 @@
+'I just Run this Script in Terminal for this Idea. There is no new code.'
+'python "implementations\11_Robust Radius3\Run_adaptive_radius.py" --gate-mode shrinkage --output-dir "result\13_Robust Radius5" '
