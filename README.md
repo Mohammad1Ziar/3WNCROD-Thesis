@@ -1,134 +1,185 @@
 # 3WNCROD Thesis Research Repository
 
-This repository contains the experimental code, benchmark datasets, and evaluation pipeline for thesis research on **3WNCROD** (Three-Way Neighborhood Characteristic Region-based Outlier Detection) and its extensions across 30 benchmark subsets from 10 numerical, categorical, and mixed datasets.
+This repository contains the experimental code, benchmark datasets, and evaluation pipeline for thesis research on **3WNCROD** (Three-Way Neighborhood Characteristic Region-based Outlier Detection) and its extensions across 30 benchmark subsets from 10 numerical, categorical, and mixed datasets. The 10 dataset families are Annthyroid, CreditA, German, Heart, Lymphography, Mammography, Mushroom, Musk, Thyroid, and WDBC, with three subsets per family (`A1`–`A3`, `C1`–`C3`, ..., `W1`–`W3`).
 
 ---
 
 ## Project goal
 
-The main objective is to reproduce, accelerate, and extend the 3WNCROD anomaly-detection method by replacing its single global radius parameter $\lambda$ with feature-wise and optimization-based parameter search. The repository covers:
+The main objective is to reproduce, accelerate, and extend the 3WNCROD anomaly-detection method. The repository currently covers:
 
 - baseline paper reproduction (`1_reproduction`)
 - runtime-optimized scoring (`2_Running Time Optimised`)
 - greedy coordinate-ascent feature-wise $\lambda$ search (`3_FeatureWise`, `4_FeatureWise2`, `5_FeatureWise3`)
-- joint and hybrid optimization via Optuna TPE, CMA-ES, and memetic DE + coordinate polishing (`6_Optimization1`, `7_Optimization2`, `8_Optimization3`, `6_Metaheuristics`)
+- joint and hybrid $\lambda$ optimization via Optuna TPE and memetic DE / CMA-ES with coordinate polishing (`6_Optimization1`, `8_Optimization3`)
+- robust neighborhood-radius scale estimators that replace the sensitive per-attribute standard deviation: Winsorized std, safe MAD, inflation-gated MAD / Winsorized scales, log-shrinkage blending, and ratio-capped gated MAD (`9_Robust Radius1` through `14_Robust Radius6`)
+- exploratory data analysis (`EDA/`), Friedman/Nemenyi statistical comparison against the paper baselines (`result/20_Important test/`), and design reports for further extensions (`Idea's/`)
 - unified dataset loading, metric evaluation, and comparison against paper-reported baselines
 
 ---
 
-## Main code areas
+## Repository layout
 
-### baseline/
+| Path | Contents |
+|---|---|
+| `baseline/` | Reference materials: original MATLAB/Python code (`baseline/Code/`), benchmark datasets (`baseline/datasets/`), and the paper with its Markdown copy (`baseline/papers/`). |
+| `data_loaders/` | Subset registry and loading utilities: `criteria.py` (subset metadata and selection rules), `loader.py` (`load_subset`), `base.py` (CSV/MAT readers and numeric-feature normalization). |
+| `evaluators/` | Scoring logic: `metrics.py` computes ROC-AUC and Average Precision (AP) and extracts detected/missed outliers by Top-K ranking. |
+| `implementations/` | Runnable experiment scripts and the vectorized 3WNCROD kernels. See the catalog below. |
+| `result/` | Generated outputs of every experiment: performance and timing tables, sweep logs, configuration snapshots, scale diagnostics, charts, and statistical-test artifacts. |
+| `EDA/` | Reproducible exploratory data analysis for all 30 subsets / 10 families. See `EDA/README.md`. |
+| `Idea's/` | Research notes and design/evaluation reports (written in Persian) documenting the feature-wise, metaheuristic, robust-radius, and subspace-outlier ideas. |
+| `main.py`, `_cost.py` | Legacy experiment helpers. `main.py` still points to older `baseline/reproduction/` and `New_idea/` paths that are not part of the current tree; `_cost.py` is a one-off cost-estimation script. The current entry points are the per-implementation scripts listed below. |
+| `.agents/`, `.claude/` | Coding-assistant skill definitions used during development; not part of the benchmark pipeline. |
 
-This folder holds the reference benchmark materials used for comparison and reproduction.
+---
 
-It includes:
+## Getting started
 
-- MATLAB/Python reference implementations under `baseline/Code/`
-- benchmark datasets under `baseline/datasets/`
-- paper-related notes and supporting files under `baseline/papers/`
+The experiments are plain Python scripts. Run them from the repository root.
 
-### data_loaders/
+```powershell
+# Dependencies (the recorded runs used Python 3.13; a project-local .venv is present)
+pip install numpy pandas scipy scikit-learn matplotlib optuna pymoo
 
-Responsible for dataset loading and subset definitions used in the benchmark pipeline.
+# Example: reproduce the paper benchmark (global lambda sweep, all 30 subsets)
+python "implementations/1_reproduction/run_reproduction.py"
 
-Key files:
+# Example: feature-wise lambda search over all subsets
+python "implementations/3_FeatureWise/Run_featurewise.py" ALL
 
-- `data_loaders/criteria.py` — benchmark subset metadata and selection rules
-- `data_loaders/loader.py` — data loading helpers
-- `data_loaders/base.py` — common dataset abstractions and defaults
+# Example: one robust-radius variant over all subsets
+python "implementations/11_Robust Radius3/Run_adaptive_radius.py" --subsets ALL
 
-### evaluators/
+# Example: the R5 shrinkage variant (same runner as R3, different gate mode)
+python "implementations/11_Robust Radius3/Run_adaptive_radius.py" --gate-mode shrinkage --output-dir "result/13_Robust Radius5"
 
-Contains the evaluation logic used to score predictions.
+# Reproduce the Friedman/Nemenyi analysis (writes into result/20_Important test/)
+python "result/20_Important test/run_friedman_nemenyi.py"
 
-Typical metrics include:
+# Reproduce the EDA artifacts
+py -3.13 EDA/run_eda.py
+```
 
-- ROC-AUC
-- Average Precision (AP)
-- runtime-aware benchmark summaries
+Notes:
 
-### implementations/
+- The datasets are read from `baseline/datasets/`; do not move them.
+- Each runner writes to its matching numeric `result/...` directory (created automatically). Robust-radius runners accept `--subsets`, `--output-dir`, and `--no-charts`; see each script's `--help` for the complete options.
+- Some implementation docstrings still mention older folder names (for example `result/4_Running Time Optimised` or `result/3.1_FeatureWise1.1`). The canonical output folders are the ones listed in this README and match the path constants in the current runners.
 
-This is the active execution layer of the project. It contains the runnable experimental scripts and the core algorithm variants.
+---
 
-Implemented experiments:
+## Implementations
+
+All experiments use the same 30 subsets, the shared `data_loaders` and `evaluators` modules, and the AP / ROC-AUC metrics.
+
+### Global-$\lambda$ baselines
 
 1. `implementations/1_reproduction`
-   - Reimplements the paper's original global-lambda experiment. It evaluates
-     20 values (`0.1`–`2.0`, step `0.1`) for each of the 30 subsets, selects
-     the best lambda independently for AP and ROC-AUC, and saves comparison
-     tables, lambda curves, and sensitivity plots.
+   - Reimplements the paper's original global-$\lambda$ experiment. It evaluates 20 values (`0.1`–`2.0`, step `0.1`) for each of the 30 subsets, selects the best $\lambda$ independently for AP and ROC-AUC, and saves comparison tables, `lambda_roc_curves.csv`, and sensitivity plots (`Charts/Fig4_*`).
 
 2. `implementations/2_Running Time Optimised`
-   - A computationally optimized implementation of the same scoring method
-     and global-lambda sweep, retaining the benchmark workflow and outputs.
+   - A vectorized, computationally optimized implementation of the same scoring method and global-$\lambda$ sweep, with identical recorded scores and workload. It produces the same tables and family-level AP/ROC-vs-$\lambda$ charts (`charts/`).
+
+### Feature-wise $\lambda$ ($\lambda_j$ per attribute)
 
 3. `implementations/3_FeatureWise`
-   - Replaces the shared lambda with a separate `lambda_j` for each active,
-     non-constant numerical feature. Greedy coordinate ascent tests the
-     `0.1`–`3.0` grid (step `0.1`), starts from all ones, and holds other
-     coordinates fixed. AP and ROC-AUC are optimized separately, with early
-     stopping at a perfect score. `Run_custom_lambda.py` also evaluates a
-     user-supplied vector.
+   - Replaces the shared $\lambda$ with a separate $\lambda_j$ for each active, non-constant numerical feature ($\delta_j = \widehat{\sigma}_j / \lambda_j$). Greedy coordinate ascent tests the `0.1`–`3.0` grid (step `0.1`), starts from all ones, and holds other coordinates fixed. AP and ROC-AUC are optimized separately, with early stopping at a perfect score (`1.0`). It also exports detected/missed outlier tables.
 
 4. `implementations/4_FeatureWise2`
-   - Repeats coordinate-ascent passes, initializing each pass from the best
-     vector found in the previous one. It stops at a perfect score, stagnation,
-     or the configured pass limit, and saves pass-specific results.
+   - Repeats coordinate-ascent passes, initializing each pass from the best vector found in the previous one. It stops at a perfect score, stagnation, or the configured pass limit, and saves pass-specific results (Pass 1–Pass 5 recorded).
 
 5. `implementations/5_FeatureWise3`
-   - A stricter multi-pass search variant with convergence checks across
-     passes, perfect-score stopping, and cumulative runtime reporting.
+   - A stricter multi-pass search variant with convergence checks across passes, perfect-score stopping, and cumulative runtime reporting (Pass 1–Pass 4 recorded).
+
+### Joint and hybrid $\lambda$ optimization
 
 6. `implementations/6_Optimization1`
-   - Jointly searches active feature lambdas with Optuna's TPE sampler, so
-     candidate vectors can account for interactions between features. The
-     search uses `[0.1, 3.0]` at step `0.1`, starts with the all-ones vector,
-     and can stop when the target metric reaches `1.0`. Saved result groups
-     cover 100, 200, and 400 trials for AP and ROC-AUC.
-
+   - Jointly searches active feature $\lambda_j$ values with Optuna's TPE sampler, so candidate vectors can account for interactions between features. The search uses `[0.1, 3.0]` at step `0.1`, starts with the all-ones vector, and stops when the target metric reaches `1.0`. Saved result groups cover 100, 200, and 400 trials for AP and ROC-AUC (seed `42`).
 
 8. `implementations/8_Optimization3`
-   - A two-stage hybrid (memetic) search: DE or CMA-ES explores the continuous
-     `[0.1, 3.0]` space, then the best candidate is snapped to the `0.1` grid
-     and refined with greedy coordinate ascent. The default configuration is
-     300 global evaluations and up to two polishing passes per metric.
+   - A two-stage hybrid (memetic) search: DE or CMA-ES explores the continuous `[0.1, 3.0]` space, then the best candidate is snapped to the `0.1` grid and refined with greedy coordinate ascent. The default configuration is 300 global evaluations and up to two polishing passes per metric. Relevant CLI options: `--global-algo {DE,CMAES}`, `--global-evals`, `--polish-passes`, `--seed`.
 
-### Idea's/
+> Folder number `7` (an Optimization2 / CMA-ES-only benchmark) is not present in the current tree; the optimization results reported here are the Optuna TPE runs in `6_Optimization1` and the hybrid runs in `8_Optimization3`.
 
-Contains design notes and strategy reports documenting feature-wise search strategies (`1_featurewise_search_strategies.md`) and metaheuristic search comparisons (`2_metaheuristic_search_report.md`).
+### Robust neighborhood-radius scales
 
-### result/
+In 3WNCROD, every numerical attribute $j$ gets the neighborhood radius $\delta_j = \widehat{\sigma}_j / \lambda_j$, where $\widehat{\sigma}_j$ is estimated on the selected subset. The baseline uses the population standard deviation (`ddof=0`) of the whole column. Experiments 9–14 keep the same algorithm, hyperparameters, and global-$\lambda$ sweep (`0.1`–`2.0`, step `0.1`, independent AP/ROC selection, early stop at `1.0`) and only replace $\widehat{\sigma}_j$. As in the baseline, a column is treated as numerical exactly when all its values are $\le 1$ (nominal attributes get $\epsilon = 0$).
 
-Contains generated outputs from the experiments, including:
+9. `implementations/9_Robust Radius1` — **Winsorized std**
+   - Clips each numerical column to its `[alpha, 1-alpha]` quantile interval (`alpha = 0.05`, linear interpolation) and uses the population std of the clipped values. If that scale is exactly zero, the current code falls back to the column median. Two output directories are recorded: `result/9_Robust Radius1(std)` and `result/9_Robust Radius1.1(median)`; their scores are identical because no active non-constant numerical feature triggered the fallback. The current runner's default output directory is the `(median)` one.
 
-- comparison tables (`Table1_Performance_Comparison*.csv` and `Table2_RunningTime_Comparison*.csv`) across `1_reproduction/` through `5_FeatureWise3/` and `8_Optimization3/`
-- charts/plots under `1_reproduction/Charts/` (`Fig4_*` ROC-AUC curves and `*_AP_vs_lambda.png`) and `2_Running Time Optimised/charts/`
-- budget-grouped subdirectories under `6_Optimization1/` (`trials_100/`, `trials_200/`, `trials_400/`)
-- a single-subset AP smoke test on `H2` (budget `120`, seed `1`) under `6_Metaheuristics/`
+10. `implementations/10_Robust Radius2` — **Safe-MAD**
+    - Robust scale chosen per numerical column in this order: `1.4826 * MAD` → `0.7413 * IQR` → population std of the $\alpha$-Winsorized column → `0`. There is deliberately no fallback to the ordinary standard deviation.
 
-### Current reproduction runtime
+11. `implementations/11_Robust Radius3` — **Inflation-gated adaptive scale**
+    - Computes the ordinary std and the safe-MAD scale for each numerical feature, and the inflation ratio $r_j = \text{std}_j / \text{robust}_j$. In the default `gated` mode ($\tau = 3.0$), the robust scale replaces std only when $r_j > \tau$; otherwise std is kept. The same runner also supports `--gate-mode shrinkage`: a log-blended scale $(1-w_j)\,\text{std}_j + w_j\,\text{robust}_j$ with $w_j = \mathrm{clip}(\log r_j / \log \tau, 0, 1)$.
 
-In `result/1_reproduction/Table2_RunningTime_Comparison.csv`, sweeping 20 $\lambda$ values across all 30 subsets takes **9,242 seconds (~2 h 34 min)** in total (mean **308.07 s/subset**, ranging from **0.77 s** on `L2` to **3,300.52 s** on `MU1`), excluding data loading and chart export. By contrast, the runtime-optimized implementation reduces mean search time to **5.59 s/subset**.
+12. `implementations/12_Robust Radius4` — **Inflation-gated Winsorized scale**
+    - Same gating idea, but the replacement for gated features is the Winsorized std (`alpha = 0.05`) rather than MAD. The default mode is `gated_winsor`; `winsor_shrinkage` and `mad_shrinkage` blend modes are also implemented.
+
+13. `implementations/13_Robust Radius5` — **Shrinkage-gated scale**
+    - No new algorithm code: `script.py` records the exact command that runs the `11_Robust Radius3` runner with `--gate-mode shrinkage` and writes to `result/13_Robust Radius5`. This is the soft log-blended version of R3.
+
+14. `implementations/14_Robust Radius6` — **Ratio-capped inflation-gated MAD**
+    - Same gating as R3, but when $r_j > \tau$ the scale is capped by a floor: $\widehat{\sigma}_j = \max(\text{robust}_j,\ \text{std}_j / c_{\max})$ with $c_{\max} = 20$. This keeps the robust scale for moderately inflated features while preventing extreme deflation (for example the `~3930x` ratio seen on CreditA).
+
+All robust-radius scripts include unit tests next to the runner (for R1, R2, R3, R4, and R6); R5 reuses R3's code.
+
+---
+
+## Idea's/ design reports
+
+The `Idea's/` folder documents the research progression (in Persian):
+
+- `1_featurewise_search_strategies.md` — candidate $\lambda$-vector search strategies (Bayesian optimization, DE, CMA-ES, cyclic coordinate ascent, hybrids, surrogate-assisted search).
+- `2_metaheuristic_search_report.md` — comparison of metaheuristics for this small-dimensional search and the recommended hybrid protocol.
+- `3_robust_radius_scale_analysis.md` — initial analysis of replacing std with robust scale estimators.
+- `4.1_robust_radius_scale_evaluation.md` — quantitative feasibility of robust radii and exact formulas.
+- `4.2_robust_radius_evaluation_and_roadmap.md` — empirical evaluation of R1 and R2.
+- `4.3_robust_radius_3_evaluation_and_next_steps.md` — evaluation of R3 and the next directions.
+- `4.4_robust_radius_master_reference.md` — master reference for R1–R4 and the roadmap (written before R5/R6 results were recorded).
+- `5_3WNCROD_subspace_outlier_report.md` — design report on subspace-outlier detection; ideas are analyzed but **not implemented** in the current tree.
+
+> `4.4` also discusses a `14_RR_Opt` experiment (R3 combined with the hybrid optimizer). That experimental implementation was later removed from the repository; in the current tree, folder `14_...` refers to `14_Robust Radius6`. Reports `4.1`–`4.4` predate the recorded R5 and R6 runs, so the CSVs in `result/` are authoritative for those two variants.
+
+---
+
+## EDA/ exploratory analysis
+
+`EDA/README.md` describes a reproducible EDA pipeline covering all 30 subsets and 10 families with fixed seed `42`:
+
+- main report `EDA/cross_dataset_report.md`; machine-readable `dataset_summary.csv` and `family_summary.csv`
+- per-family and per-subset `report.md`, `summary.json`, `feature_profile.csv`, `outlier_summary.csv`, `correlation_spearman.csv`, `redundancy_pairs.csv`, and plots
+- `idea_prioritization.md`, `methodology.md`, `VALIDATION.md`, and `run_manifest.json` (input hashes, versions, runtime)
+
+Raw files in `baseline/datasets/` are only read; no preprocessing or outlier removal is applied to them. The EDA validation reports 30/30 subsets loaded with zero registry mismatches.
+
+---
+
+## Result artifacts
+
+Everything generated by the runs lives under `result/`:
+
+- `1_reproduction/` — `Table1_Performance_Comparison.csv`, `Table2_RunningTime_Comparison.csv`, `lambda_roc_curves.csv`, and `Charts/` with 8 `Fig4_*` ROC-AUC sensitivity panels. (`1/` is an archived earlier snapshot; see caveats.)
+- `2_Running Time Optimised/` — performance/timing tables and `charts/` (family-level AP/ROC vs $\lambda$, 16 files). `1_Top/` and `2/` are archived earlier timing snapshots.
+- `3_FeatureWise/` — performance and timing tables, `Outliers_Summary_*.csv`, and `outliers/` with per-subset detected/missed outlier lists for AP and ROC-AUC.
+- `4_FeatureWise2/` — `Table1`/`Table2` per pass, Pass 1 through Pass 5.
+- `5_FeatureWise3/` — `Table1`/`Table2` per pass, Pass 1 through Pass 4.
+- `6_Optimization1/` — `trials_100/`, `trials_200/`, `trials_400/`, each with performance and timing tables.
+- `8_Optimization3/` — performance and timing tables for the hybrid run.
+- `9_Robust Radius1(std)/`, `9_Robust Radius1.1(median)/`, `10_Robust Radius2/`, `11_Robust Radius3/`, `12_Robust Radius4/`, `13_Robust Radius5/`, `14_Robust Radius6/` — performance and timing tables, `Lambda_Sweep.csv`, `Run_Config.json`, and family-level `charts/`; runs 10–14 also include `Scale_Diagnostics.csv`.
+- `20_Important test/` — Friedman/Nemenyi outputs: `Friedman_Nemenyi_Report.md`, summary/pairwise/average-rank CSVs, critical-difference diagrams (PNG/PDF, including the 14-method replacement sensitivity analysis), `Analysis_Manifest.json`, and the reproducible script `run_friedman_nemenyi.py`.
+
+---
 
 ## Benchmark results: AP and ROC-AUC
 
-The table below reports the recorded Average Precision (AP) and ROC-AUC for all
-30 benchmark subsets. Each result cell is formatted as `AP / ROC-AUC`; execution
-time, lambda vectors, and paper-reference values are intentionally omitted.
-The values are transcribed from the corresponding performance CSVs in `result/`.
-The reproduction and runtime-optimized runs have identical recorded scores, but
-are shown separately because they are distinct implementations. The three
-`Optimization1` columns show the recorded Optuna TPE runs (`100`, `200`, and `400`
-trials, seed `42`, lambda step `0.1`), and the three `Optimization2` columns show
-the recorded CMA-ES runs (`100`, `200`, and `400` max function evaluations,
-`sigma0 = 0.3`, seed `42`, lambda step `0.1`).
+### $\lambda$-search experiments
 
-`FeatureWise2 P5` and `FeatureWise3 P4` report the corresponding saved pass
-outputs; intermediate pass columns are omitted. `Optimization3 (Hybrid)` reports
-the 30-subset memetic DE + coordinate-polish run from `result/8_Optimization3/`.
-The final row reports the average scores recorded in each performance CSV.
+The table below reports the recorded Average Precision (AP) and ROC-AUC for all 30 benchmark subsets. Each result cell is formatted as `AP / ROC-AUC`; execution time, lambda vectors, and paper-reference values are omitted. The values are transcribed from the corresponding performance CSVs in `result/`. The reproduction and runtime-optimized runs have identical recorded scores but are shown separately because they are distinct implementations. The three `Optimization1` columns show the recorded Optuna TPE runs (`100`, `200`, and `400` trials, seed `42`, lambda step `0.1`), and `Optimization3 (Hybrid)` reports the 30-subset memetic DE + coordinate-polish run from `result/8_Optimization3/`.
+
+`FeatureWise2 P5` and `FeatureWise3 P4` report the corresponding saved pass outputs; intermediate pass columns are omitted. The final row reports the average of the 30 per-subset values.
 
 | Dataset | Reproduction | Optimized | FeatureWise | FeatureWise2 P5 | FeatureWise3 P4 | Optimization1 (100 trials) | Optimization1 (200 trials) | Optimization1 (400 trials) | Optimization3 (Hybrid) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -164,19 +215,51 @@ The final row reports the average scores recorded in each performance CSV.
 | WDBC (W3) | 0.921 / 0.995 | 0.921 / 0.995 | 0.979 / 0.996 | 0.979 / 1 | 1 / 1 | 0.979 / 0.999 | 0.979 / 0.999 | 0.983 / 0.999 | 1 / 1 |
 | **Average** | **0.756 / 0.948** | **0.756 / 0.948** | **0.819 / 0.966** | **0.833 / 0.972** | **0.826 / 0.971** | **0.814 / 0.964** | **0.818 / 0.966** | **0.824 / 0.967** | **0.84 / 0.97** |
 
-The user-supplied lambda runner writes per-run summaries under
-`implementations/3_FeatureWise/custom_results/`. The `6_Metaheuristics` harness
-currently has only a single-subset AP smoke test on `H2` (budget `120`, seed `1`)
-in `result/6_Metaheuristics/`. Because neither has a full 30-subset benchmark
-pass CSV, they are not represented as columns in the table above.
+The subspace-outlier ideas in `Idea's/5_3WNCROD_subspace_outlier_report.md` have no implementation or result CSVs yet and are therefore not represented above.
+
+### Robust neighborhood-radius experiments
+
+The following table reports the 30-subset results for the single-global-$\lambda$ robust-radius variants. The baseline column is the recorded `std` run from `result/2_Running Time Optimised/`. Each cell is `AP / ROC-AUC`.
+
+| Dataset | Baseline (`std`) | R1 Winsorized | R2 Safe-MAD | R3 Gated-MAD | R4 Gated-Winsor | R5 Shrinkage | R6 Ratio-capped |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Annthyroid (A1) | 0.437 / 0.732 | 0.524 / 0.902 | 0.628 / 0.957 | 0.750 / 0.984 | 0.523 / 0.898 | 0.694 / 0.980 | 0.750 / 0.984 |
+| Annthyroid (A2) | 0.427 / 0.692 | 0.545 / 0.891 | 0.697 / 0.973 | 0.816 / 0.988 | 0.610 / 0.914 | 0.813 / 0.986 | 0.816 / 0.988 |
+| Annthyroid (A3) | 0.278 / 0.775 | 0.363 / 0.885 | 0.485 / 0.962 | 0.667 / 0.982 | 0.396 / 0.926 | 0.610 / 0.978 | 0.667 / 0.982 |
+| CreditA (C1) | 0.800 / 0.990 | 0.806 / 0.990 | 0.707 / 0.982 | 0.683 / 0.981 | 0.793 / 0.990 | 0.676 / 0.979 | 0.760 / 0.988 |
+| CreditA (C2) | 0.993 / 0.999 | 0.990 / 0.999 | 0.954 / 0.995 | 0.963 / 0.996 | 0.990 / 0.999 | 0.958 / 0.995 | 0.993 / 0.999 |
+| CreditA (C3) | 0.978 / 0.997 | 0.976 / 0.997 | 0.914 / 0.986 | 0.906 / 0.985 | 0.976 / 0.996 | 0.905 / 0.985 | 0.959 / 0.994 |
+| German (G1) | 0.561 / 0.987 | 0.571 / 0.988 | 0.537 / 0.986 | 0.561 / 0.987 | 0.561 / 0.987 | 0.554 / 0.987 | 0.561 / 0.987 |
+| German (G2) | 0.543 / 0.986 | 0.534 / 0.987 | 0.550 / 0.983 | 0.543 / 0.986 | 0.543 / 0.986 | 0.534 / 0.986 | 0.543 / 0.986 |
+| German (G3) | 0.501 / 0.996 | 0.463 / 0.995 | 0.463 / 0.995 | 0.501 / 0.996 | 0.501 / 0.996 | 0.450 / 0.995 | 0.501 / 0.996 |
+| Heart (H1) | 0.931 / 0.990 | 0.920 / 0.986 | 0.958 / 0.994 | 0.931 / 0.990 | 0.931 / 0.990 | 0.928 / 0.985 | 0.931 / 0.990 |
+| Heart (H2) | 0.973 / 0.998 | 0.983 / 0.998 | 0.973 / 0.998 | 0.973 / 0.998 | 0.973 / 0.998 | 0.973 / 0.998 | 0.973 / 0.998 |
+| Heart (H3) | 0.817 / 0.988 | 0.812 / 0.990 | 0.875 / 0.992 | 0.817 / 0.988 | 0.817 / 0.988 | 0.817 / 0.990 | 0.817 / 0.988 |
+| Lymphography (L1) | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 |
+| Lymphography (L2) | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 |
+| Lymphography (L3) | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 |
+| Mammography (MA1) | 0.355 / 0.893 | 0.239 / 0.895 | 0.200 / 0.861 | 0.302 / 0.858 | 0.310 / 0.889 | 0.286 / 0.863 | 0.302 / 0.858 |
+| Mammography (MA2) | 0.072 / 0.774 | 0.087 / 0.763 | 0.130 / 0.740 | 0.120 / 0.717 | 0.068 / 0.765 | 0.124 / 0.712 | 0.120 / 0.717 |
+| Mammography (MA3) | 0.187 / 0.788 | 0.148 / 0.777 | 0.123 / 0.781 | 0.211 / 0.774 | 0.201 / 0.786 | 0.216 / 0.776 | 0.211 / 0.774 |
+| Mushroom (M1) | 0.920 / 0.985 | 0.920 / 0.985 | 0.920 / 0.985 | 0.920 / 0.985 | 0.920 / 0.985 | 0.920 / 0.985 | 0.920 / 0.985 |
+| Mushroom (M2) | 0.898 / 0.940 | 0.898 / 0.940 | 0.898 / 0.940 | 0.898 / 0.940 | 0.898 / 0.940 | 0.898 / 0.940 | 0.898 / 0.940 |
+| Mushroom (M3) | 0.753 / 0.979 | 0.753 / 0.979 | 0.753 / 0.979 | 0.753 / 0.979 | 0.753 / 0.979 | 0.753 / 0.979 | 0.753 / 0.979 |
+| Musk (MU1) | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 |
+| Musk (MU2) | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 |
+| Musk (MU3) | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 |
+| Thyroid (TH1) | 0.716 / 0.985 | 0.621 / 0.985 | 0.528 / 0.979 | 0.750 / 0.968 | 0.615 / 0.978 | 0.698 / 0.976 | 0.750 / 0.968 |
+| Thyroid (TH2) | 0.761 / 0.985 | 0.702 / 0.989 | 0.759 / 0.985 | 0.756 / 0.987 | 0.752 / 0.987 | 0.759 / 0.983 | 0.756 / 0.987 |
+| Thyroid (TH3) | 0.852 / 0.992 | 0.786 / 0.995 | 0.737 / 0.993 | 0.758 / 0.990 | 0.761 / 0.994 | 0.740 / 0.992 | 0.758 / 0.990 |
+| WDBC (W1) | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 |
+| WDBC (W2) | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 |
+| WDBC (W3) | 0.921 / 0.995 | 0.902 / 0.993 | 0.902 / 0.993 | 0.921 / 0.995 | 0.921 / 0.995 | 0.902 / 0.993 | 0.921 / 0.995 |
+| **Average** | **0.756 / 0.948** | **0.752 / 0.964** | **0.756 / 0.968** | **0.783 / 0.968** | **0.761 / 0.966** | **0.774 / 0.968** | **0.789 / 0.969** |
+
+Among the recorded robust-radius variants, R6 (ratio-capped gated MAD) has the highest mean AP and ROC-AUC. R3 (gated MAD) gives the large Annthyroid gains (`A1–A3`) but drops on CreditA where the inflation ratio is extreme; R6 recovers much of the CreditA loss while keeping the Annthyroid gains. R1's `(std)` and `(median)` output directories have identical scores (`0.752 / 0.964`) because the zero-scale fallback was never triggered on an active feature. `Idea's/4.1`–`4.4` analyze R1–R4; R5 and R6 results are recorded but not yet covered by a dedicated report.
 
 ### Average performance across all 30 subsets
 
-The following summary keeps the per-subset results above and adds their
-dataset-wide means. FeatureWise2 and FeatureWise3 use their latest recorded
-passes (Pass 5 and Pass 4); the optimization rows show each recorded
-evaluation/trial budget. The hybrid result is included from its separate
-30-subset run.
+The following summary adds dataset-wide means to the per-subset results above. FeatureWise2 and FeatureWise3 use their latest recorded passes (Pass 5 and Pass 4); the optimization rows show each recorded evaluation/trial budget. The hybrid result is included from its separate 30-subset run, and the last six rows are the robust-radius variants.
 
 | Implementation / run | Mean AP | Mean ROC-AUC | Subsets |
 |---|---:|---:|---:|
@@ -187,39 +270,69 @@ evaluation/trial budget. The hybrid result is included from its separate
 | FeatureWise2 (Pass 5) | 0.833 | 0.972 | 30 |
 | FeatureWise3 (Pass 4) | 0.826 | 0.971 | 30 |
 | Optuna TPE (100 trials) | 0.814 | 0.964 | 30 |
+| Optuna TPE (200 trials) | 0.818 | 0.966 | 30 |
 | Optuna TPE (400 trials) | 0.824 | 0.967 | 30 |
 | Hybrid DE + coordinate polish | 0.840 | 0.970 | 30 |
+| R1 Winsorized std | 0.752 | 0.964 | 30 |
+| R2 Safe-MAD | 0.756 | 0.968 | 30 |
+| R3 Inflation-gated MAD | 0.783 | 0.968 | 30 |
+| R4 Inflation-gated Winsorized | 0.761 | 0.966 | 30 |
+| R5 Shrinkage-gated | 0.774 | 0.968 | 30 |
+| R6 Ratio-capped gated MAD | 0.789 | 0.969 | 30 |
 
-### Average search and best-lambda execution times
+The averages are computed from the unrounded 30 per-subset values in the source CSVs and then rounded to three decimals, so they may differ by `0.001` from the average row printed inside a CSV that was computed from already-rounded per-subset values. The paper reference means come from the paper-reported columns (`0.7558 / 0.9481`, shown here as `0.756 / 0.948`).
 
-Times are mean seconds per subset, not totals across the 30 datasets. “Best
-AP/ROC run” is the time for one 3WNCROD execution using the lambda vector
-selected for that metric. Search time is the recorded end-to-end search
-duration. The timing CSVs for FeatureWise2 Pass 5 and FeatureWise3 Pass 4 do
-not contain timings for the three Musk subsets, so those means use 27 subsets;
-the remaining rows use all 30. These measurements depend on the execution
-environment and are not directly comparable to the paper's reported times.
+### Statistical comparison against the paper baselines
+
+`result/20_Important test/run_friedman_nemenyi.py` compares the one-pass `3WNCROD-FW` (the FeatureWise variant from `result/3_FeatureWise/`) with the 14 algorithms from the baseline paper (Tables 6 and 7 of the paper) over the 30 subsets, using tie-corrected Friedman tests followed by Nemenyi post-hoc comparisons at $\alpha = 0.05$. Key recorded results:
+
+- **ROC-AUC:** Friedman $\tau_F(14, 406) = 974.7851$, $p < 0.001$; Nemenyi critical difference $CD = 3.9159$. `3WNCROD-FW` has average rank **2.5667** (rank **1 of 15**). Its Nemenyi group is `{3WNCROD-FW, 3WNCROD, WFRDA}`, and it differs significantly from 12 of the paper methods.
+- **AP:** Friedman $\tau_F(14, 406) = 355.8451$, $p < 0.001$; $CD = 3.9159$. `3WNCROD-FW` has average rank **2.2833** (rank **1 of 15**) with the same Nemenyi group and 12 significant pairwise differences.
+- **Direct comparison with the paper's 3WNCROD:** on ROC-AUC, FeatureWise wins on 20 subsets, ties on 9, and loses on 1 (mean difference `+0.017633`); on AP it wins on 18, ties on 12, and loses on 0 (mean difference `+0.063067`).
+- **Reproduction control:** the paper's critical difference was reproduced (`3.6223` recomputed vs `3.6227` reported), and the paper's Nemenyi significance pattern for 3WNCROD was reproduced. The paper's reported Friedman statistic (`10.0433`) was **not** reproduced with the standard formula on the published tables (recomputed `280.4139` for the 14 paper methods), so the report uses the standard formula and records the discrepancy in `Analysis_Manifest.json`.
+- A sensitivity analysis in which FeatureWise replaces the paper's 3WNCROD (14 methods total) is included as `*_Replacement_14` files and charts.
+
+This analysis covers only the one-pass FeatureWise variant; the robust-radius variants are not part of the 15-method comparison.
+
+### Search and best-$\lambda$ execution times
+
+Times are mean seconds per subset (not totals across the 30 subsets), computed over the subsets that have a recorded time. "Best AP/ROC run" is the time for one 3WNCROD execution using the $\lambda$ (or $\lambda$ vector) selected for that metric. Search time is the recorded end-to-end search duration (for the robust-radius rows, the shared sweep time). The timing CSVs for FeatureWise2 Pass 5, FeatureWise3 Pass 4, all three Optuna budgets, and Optimization3 do not record timings for the three Musk subsets (`MU1`–`MU3`), so those means use **27 of 30** subsets; the remaining rows use all 30. These measurements depend on the execution environment and are not directly comparable to the paper's reported times.
 
 | Implementation / run | Mean search time (s/subset) | One run with best AP lambda (s) | One run with best ROC-AUC lambda (s) | Timed subsets |
 |---|---:|---:|---:|---:|
 | Reproduction (global lambda) | 131.45 | 11.81 | 11.79 | 30/30 |
-| Runtime-optimized (global lambda) | 5.5917 | 0.2904 | 0.2974 | 30/30 |
-| FeatureWise (one pass) | 81.1323 | 0.4718 | 4616 | 30/30 |
-| FeatureWise2 (Pass 5) | 225.1869 | 0.2730 | 0.2660 | 30/30 |
-| FeatureWise3 (Pass 4) | 258.7987 | 0.2860 | 0.2910 | 30/30 |
-| Optuna TPE (100 trials) | 60.4855 | 0.3260 | 0.3272 | 30/30 |
-| Optuna TPE (400 trials) | 205.0098 | 0.2928 | 0.2781 | 30/30 |
-| Hybrid DE + coordinate polish | 300.9546 | 0.2633 | 0.2643 | 30/30 |
+| Runtime-optimized (global lambda) | 6.1572 | 0.5896 | 0.6037 | 30/30 |
+| FeatureWise (one pass) | 81.1323 | 0.4718 | 0.4616 | 30/30 |
+| FeatureWise2 (Pass 5) | 225.1869 | 0.2730 | 0.2660 | 27/30 |
+| FeatureWise3 (Pass 4) | 258.7987 | 0.2860 | 0.2910 | 27/30 |
+| Optuna TPE (100 trials) | 60.4855 | 0.3260 | 0.3272 | 27/30 |
+| Optuna TPE (200 trials) | 96.7902 | 0.2541 | 0.2610 | 27/30 |
+| Optuna TPE (400 trials) | 205.0098 | 0.2928 | 0.2781 | 27/30 |
+| Hybrid DE + coordinate polish | 300.9546 | 0.2632 | 0.2643 | 27/30 |
+| R1 Winsorized std (`9(std)`) | 5.4148 | 0.5593 | 0.5680 | 30/30 |
+| R1.1 Winsorized std (`9.1(median)`) | 4.6091 | 0.4591 | 0.4580 | 30/30 |
+| R2 Safe-MAD | 6.9034 | 0.7122 | 0.6995 | 30/30 |
+| R3 Inflation-gated MAD | 4.9445 | 0.4636 | 0.4655 | 30/30 |
+| R4 Inflation-gated Winsorized | 5.4554 | 0.4669 | 0.4817 | 30/30 |
+| R5 Shrinkage-gated | 4.6876 | 0.4586 | 0.4567 | 30/30 |
+| R6 Ratio-capped gated MAD | 4.8406 | 0.4828 | 0.4765 | 30/30 |
 
-The metaheuristic comparison harness is omitted from these all-subset averages:
-its saved result is only an H2 smoke test, not a 30-subset benchmark. The
-performance means above are computed from the 30-subset result tables; where
-the original README table rounds to three decimals, this summary uses the same
-precision for consistency.
+### Current reproduction runtime
+
+In `result/1_reproduction/Table2_RunningTime_Comparison.csv`, sweeping 20 $\lambda$ values across all 30 subsets takes **3,943.57 seconds (~1 h 6 min)** in total (mean **131.45 s/subset**, ranging from **0.04 s** on `L2` to **589.97 s** on `MA1`), excluding data loading and chart export. By contrast, the runtime-optimized implementation's canonical run has a mean search time of **6.1572 s/subset** (about **21× lower** than the reproduction run), with the same recorded scores.
+
+---
+
+## Reproducibility notes and caveats
+
+- **The source CSVs in `result/` are authoritative.** Tables in this README were checked against those CSVs; the main performance table matches every per-subset cell and average.
+- **Archived snapshots:** `result/1_reproduction/1/` is an older snapshot whose per-subset values equal the current ones but whose printed `average` AP row is wrong (`0.7756` instead of the actual `0.7560`); use the root-level tables. `result/2_Running Time Optimised/1_Top/` and `.../2/` record earlier timing runs with the same scores but different times (for example `5.5917 s` mean search in `1_Top`); the root-level tables are the current runner's output and are the ones used above.
+- **Timing values are machine-dependent.** Use them for relative comparisons within a run, not as absolute claims about another environment.
+- **Stale names inside code:** several runner docstrings and help texts still mention older folders or variants (such as `Run_custom_lambda.py`, `3.1_FeatureWise1.1`, or `6_Metaheuristics`). Those files do not exist in the current tree; the runnable scripts are the `Run_*.py` / `run_reproduction.py` files listed in the implementation catalog.
+- **R5/R6 and the reports:** `Idea's/4.1`–`4.4` were written before R5 and R6 were recorded and still refer to them as planned. `4.4` also refers to the removed `14_RR_Opt` experiment.
 
 ---
 
 ## Reference
 
 - X. Zhang, Z. Yuan, and D. Miao, *"Outlier Detection Using Three-Way Neighborhood Characteristic Regions and Corresponding Fusion Measurement,"* IEEE Transactions on Knowledge and Data Engineering, vol. 36, no. 5, pp. 2082–2095, May 2024, doi: `10.1109/TKDE.2023.3312108`.
-
