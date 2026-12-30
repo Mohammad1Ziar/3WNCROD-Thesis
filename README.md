@@ -34,33 +34,6 @@ The main objective is to reproduce, accelerate, and extend the 3WNCROD anomaly-d
 
 ---
 
-## Getting started
-
-The experiments are plain Python scripts. Run them from the repository root.
-
-```powershell
-# Dependencies (the recorded runs used Python 3.13; a project-local .venv is present)
-pip install numpy pandas scipy scikit-learn matplotlib optuna pymoo
-
-# Example: reproduce the paper benchmark (global lambda sweep, all 30 subsets)
-python "implementations/1_reproduction/run_reproduction.py"
-
-# Example: feature-wise lambda search over all subsets
-python "implementations/3_FeatureWise/Run_featurewise.py" ALL
-
-# Example: one robust-radius variant over all subsets
-python "implementations/11_Robust Radius3/Run_adaptive_radius.py" --subsets ALL
-
-# Example: the R5 shrinkage variant (same runner as R3, different gate mode)
-python "implementations/11_Robust Radius3/Run_adaptive_radius.py" --gate-mode shrinkage --output-dir "result/13_Robust Radius5"
-
-# Reproduce the Friedman/Nemenyi analysis (writes into result/20_Important test/)
-python "result/20_Important test/run_friedman_nemenyi.py"
-
-# Reproduce the EDA artifacts
-py -3.13 EDA/run_eda.py
-```
-
 Notes:
 
 - The datasets are read from `baseline/datasets/`; do not move them.
