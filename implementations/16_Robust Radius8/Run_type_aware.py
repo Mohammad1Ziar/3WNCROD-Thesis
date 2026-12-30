@@ -160,6 +160,7 @@ def run_pipeline(
     standard_baseline = _load_standard_baseline()
 
     for subset_name in subset_names:
+        print(f"[{subset_name}] loading data and preparing type-aware distance...", flush=True)
         X, y, X_tem = load_subset(subset_name, validate=False)
         components = compute_type_aware_components(X)
         numeric_count = int(np.count_nonzero(components.numeric_mask))
@@ -220,6 +221,12 @@ def run_pipeline(
             "AP_Early_Stop": result["complete"]["ap"],
             "ROC_Early_Stop": result["complete"]["auroc"],
         })
+        print(
+            f"[{subset_name}] AP={best_ap['value']:.4f} at lambda={best_ap['lambda']:.1f}; "
+            f"ROC={best_auc['value']:.4f} at lambda={best_auc['lambda']:.1f}; "
+            f"evaluated={result['evaluated_lambdas']}",
+            flush=True,
+        )
 
     table1 = pd.DataFrame(table1_rows)
     table1 = pd.concat([table1, pd.DataFrame([{

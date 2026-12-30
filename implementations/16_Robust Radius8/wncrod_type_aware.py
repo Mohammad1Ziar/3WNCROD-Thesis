@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
+from scipy.spatial.distance import cdist
 
 __all__ = [
     "DistanceMode",
@@ -121,21 +122,32 @@ def _gower_block(
     X_values: np.ndarray,
     components: TypeAwareComponents,
 ) -> np.ndarray:
-    """Compute a block of mean Gower dissimilarities to all X values."""
-    b = x_block.shape[0]
-    n_x = X_values.shape[0]
-    distance = np.zeros((b, n_x), dtype=np.float32)
-    m = X_values.shape[1]
-    for j in range(m):
-        if components.numeric_mask[j]:
-            contribution = np.abs(
-                x_block[:, None, j] - X_values[None, :, j]
-            ) / components.ranges[j]
-        else:
-            contribution = x_block[:, None, j] != X_values[None, :, j]
-        distance += np.asarray(contribution, dtype=np.float32)
-    distance /= np.float32(m)
-    return distance
+    """Compute a block of mean Gower dissimilarities to all X values.
+
+    This deliberately uses SciPy's compiled ``cdist`` kernels.  The previous
+    implementation formed one broadcasted ``(block, |X|)`` array per feature;
+    on A1 that meant roughly 240 million Python-dispatched NumPy operations
+    before the first subset could finish.  City-block distance on range-scaled
+    numerical columns gives the sum of numerical Gower contributions, while
+    Hamming distance gives the mean nominal mismatch and is converted back to
+    a mismatch count before the two parts are combined.
+    """
+    numeric = np.flatnonzero(components.numeric_mask)
+    nominal = np.flatnonzero(~components.numeric_mask)
+    total = np.zeros((x_block.shape[0], X_values.shape[0]), dtype=np.float64)
+
+    if numeric.size:
+        x_num = x_block[:, numeric] / components.ranges[numeric]
+        X_num = X_values[:, numeric] / components.ranges[numeric]
+        total += cdist(x_num, X_num, metric="cityblock")
+
+    if nominal.size:
+        x_nom = x_block[:, nominal]
+        X_nom = X_values[:, nominal]
+        # Hamming is the fraction of unequal nominal coordinates.
+        total += cdist(x_nom, X_nom, metric="hamming") * float(nominal.size)
+
+    return total / float(X_values.shape[1])
 
 
 def WNCROD_type_aware(
