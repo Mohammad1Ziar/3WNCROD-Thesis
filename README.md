@@ -29,8 +29,7 @@ The main objective is to reproduce, accelerate, and extend the 3WNCROD anomaly-d
 | `result/` | Generated outputs of every experiment: performance and timing tables, sweep logs, configuration snapshots, scale diagnostics, charts, and statistical-test artifacts. |
 | `EDA/` | Reproducible exploratory data analysis for all 30 subsets / 10 families. See `EDA/README.md`. |
 | `Idea's/` | Research notes and design/evaluation reports (written in Persian) documenting the feature-wise, metaheuristic, robust-radius, and subspace-outlier ideas. |
-| `main.py`, `_cost.py` | Legacy experiment helpers. `main.py` still points to older `baseline/reproduction/` and `New_idea/` paths that are not part of the current tree; `_cost.py` is a one-off cost-estimation script. The current entry points are the per-implementation scripts listed below. |
-| `.agents/`, `.claude/` | Coding-assistant skill definitions used during development; not part of the benchmark pipeline. |
+| `main.py` | Legacy experiment helpers. `main.py` still points to older `baseline/reproduction/` and `New_idea/` paths that are not part of the current tree; The current entry points are the per-implementation scripts listed below. |
 
 ---
 
@@ -73,7 +72,6 @@ All experiments use the same 30 subsets, the shared `data_loaders` and `evaluato
 8. `implementations/8_Optimization3`
    - A two-stage hybrid (memetic) search: DE or CMA-ES explores the continuous `[0.1, 3.0]` space, then the best candidate is snapped to the `0.1` grid and refined with greedy coordinate ascent. The default configuration is 300 global evaluations and up to two polishing passes per metric. Relevant CLI options: `--global-algo {DE,CMAES}`, `--global-evals`, `--polish-passes`, `--seed`.
 
-> Folder number `7` (an Optimization2 / CMA-ES-only benchmark) is not present in the current tree; the optimization results reported here are the Optuna TPE runs in `6_Optimization1` and the hybrid runs in `8_Optimization3`.
 
 ### Robust neighborhood-radius scales
 
@@ -302,15 +300,6 @@ Times are mean seconds per subset (not totals across the 30 subsets), computed o
 
 In `result/1_reproduction/Table2_RunningTime_Comparison.csv`, sweeping 20 $\lambda$ values across all 30 subsets takes **3,943.57 seconds (~1 h 6 min)** in total (mean **131.45 s/subset**, ranging from **0.04 s** on `L2` to **589.97 s** on `MA1`), excluding data loading and chart export. By contrast, the runtime-optimized implementation's canonical run has a mean search time of **6.1572 s/subset** (about **21× lower** than the reproduction run), with the same recorded scores.
 
----
-
-## Reproducibility notes and caveats
-
-- **The source CSVs in `result/` are authoritative.** Tables in this README were checked against those CSVs; the main performance table matches every per-subset cell and average.
-- **Archived snapshots:** `result/1_reproduction/1/` is an older snapshot whose per-subset values equal the current ones but whose printed `average` AP row is wrong (`0.7756` instead of the actual `0.7560`); use the root-level tables. `result/2_Running Time Optimised/1_Top/` and `.../2/` record earlier timing runs with the same scores but different times (for example `5.5917 s` mean search in `1_Top`); the root-level tables are the current runner's output and are the ones used above.
-- **Timing values are machine-dependent.** Use them for relative comparisons within a run, not as absolute claims about another environment.
-- **Stale names inside code:** several runner docstrings and help texts still mention older folders or variants (such as `Run_custom_lambda.py`, `3.1_FeatureWise1.1`, or `6_Metaheuristics`). Those files do not exist in the current tree; the runnable scripts are the `Run_*.py` / `run_reproduction.py` files listed in the implementation catalog.
-- **R5/R6/R7/R8 and the reports:** `Idea's/4.1`–`4.4` were written before R5 and R6 were recorded and still refer to them as planned. `4.4` also refers to the removed `14_RR_Opt` experiment. R7/R8 results are newer than those reports and the CSV outputs under `result/` are authoritative. R7's Huber mode has no recorded benchmark output yet.
 
 ---
 
