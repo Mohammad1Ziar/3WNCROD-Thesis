@@ -1,9 +1,6 @@
 از مهارت‌های زیر استفاده کن:
 - scientific-critical-thinking
 - scientific-brainstorming
-- exploratory-data-analysis
-- statistical-analysis
-- peer-review
 - scientific-writing
 
 گزارش پایه در این مسیر قرار دارد:
