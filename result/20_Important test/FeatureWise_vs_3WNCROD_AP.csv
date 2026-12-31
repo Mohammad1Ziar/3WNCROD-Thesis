@@ -1,2 +1,0 @@
-metric,wins,losses,ties,mean_difference,median_difference,minimum_difference,maximum_difference,datasets_featurewise_better,datasets_baseline_better
-AP,18,0,12,0.06306666666666666,0.02400000000000002,0.0,0.25699999999999995,"['A1', 'A2', 'A3', 'C1', 'C3', 'G1', 'G2', 'G3', 'H1', 'H2', 'H3', 'MA1', 'MA2', 'MA3', 'TH1', 'TH2', 'TH3', 'W3']",[]

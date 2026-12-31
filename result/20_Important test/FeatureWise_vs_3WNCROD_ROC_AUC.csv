@@ -1,2 +1,0 @@
-metric,wins,losses,ties,mean_difference,median_difference,minimum_difference,maximum_difference,datasets_featurewise_better,datasets_baseline_better
-ROC_AUC,20,1,9,0.017633333333333334,0.0010000000000000009,-0.007000000000000006,0.18900000000000006,"['A1', 'A2', 'A3', 'C1', 'C2', 'C3', 'G1', 'G2', 'G3', 'H1', 'H2', 'H3', 'MA1', 'MA2', 'M2', 'M3', 'TH1', 'TH2', 'TH3', 'W3']",['MA3']
